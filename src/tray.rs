@@ -27,6 +27,7 @@ const CMD_WATCH: usize = 13;
 const CMD_TUNER: usize = 14;
 /// 100 + index into `Voice::ALL`
 const CMD_VOICE: usize = 100;
+const CMD_LENGTH: usize = 200;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -112,6 +113,15 @@ unsafe fn menu(hwnd: HWND) {
         }
         let vt = wide("Voice");
         AppendMenuW(opts, MF_POPUP, voices as usize, vt.as_ptr());
+        // how long "Rebuild what's playing" listens before it picks a loop
+        let lengths = CreatePopupMenu();
+        let now = crate::recreate::default_secs() as u32;
+        for (i, secs) in crate::recreate::LENGTHS.iter().enumerate() {
+            let t = wide(&if *secs >= 60 && secs % 60 == 0 { format!("{} min", secs / 60) } else if *secs > 60 { format!("{} min {} s", secs / 60, secs % 60) } else { format!("{secs} s") });
+            AppendMenuW(lengths, MF_STRING | if *secs == now { MF_CHECKED } else { 0 }, CMD_LENGTH + i, t.as_ptr());
+        }
+        let lt = wide(&format!("Rebuild listens for ({now} s)"));
+        AppendMenuW(opts, MF_POPUP, lengths as usize, lt.as_ptr());
         let ot = wide("Options");
         AppendMenuW(m, MF_POPUP, opts as usize, ot.as_ptr());
         item(CMD_HELP, "What can I say?", false);
@@ -149,7 +159,7 @@ unsafe fn command(hwnd: HWND, cmd: usize) {
                 std::thread::spawn(|| {
                     let sh = SHARED.get().unwrap();
                     let say = |m: String| *sh.reading.lock().unwrap() = (crate::model::Reading { summary: m, ..Default::default() }, std::time::Instant::now());
-                    if let Some(r) = crate::studio::run(crate::studio::Intent::Recreate(crate::recreate::Source::Playing(45.0), None), &say) {
+                    if let Some(r) = crate::studio::run(crate::studio::Intent::Recreate(crate::recreate::Source::Playing(crate::recreate::default_secs()), None, None), &say) {
                         say(r);
                     }
                 });
@@ -161,6 +171,9 @@ unsafe fn command(hwnd: HWND, cmd: usize) {
             CMD_WATCH => {
                 let v = sh.paused.load(Ordering::Relaxed);
                 sh.paused.store(!v, Ordering::Relaxed);
+            }
+            c if (CMD_LENGTH..CMD_LENGTH + crate::recreate::LENGTHS.len()).contains(&c) => {
+                crate::recreate::set_default_secs(crate::recreate::LENGTHS[c - CMD_LENGTH]);
             }
             c if (CMD_VOICE..CMD_VOICE + crate::config::Voice::ALL.len()).contains(&c) => {
                 crate::overlay::set_voice(sh, crate::config::Voice::ALL[c - CMD_VOICE].1);

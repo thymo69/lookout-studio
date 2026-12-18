@@ -321,6 +321,33 @@ pub enum Source {
     File(String),
 }
 
+/// How long a rebuild listens when the words don't say (seconds; the tray's "Rebuild length").
+static REBUILD_SECS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(45);
+pub const LENGTHS: [u32; 6] = [15, 30, 45, 60, 90, 120];
+pub fn default_secs() -> f32 {
+    REBUILD_SECS.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+pub fn set_default_secs(s: u32) {
+    REBUILD_SECS.store(s.clamp(8, 600), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// "as an 8 bar loop", "4 bars", "a 16-bar loop": how long the loop should be, in bars.
+pub fn loop_bars_in(q: &str) -> Option<usize> {
+    let l = q.to_lowercase().replace('-', " ");
+    let words: Vec<&str> = l.split_whitespace().collect();
+    let num = |w: &str| -> Option<usize> {
+        w.parse().ok().or(match w {
+            "one" | "a" => Some(1),
+            "two" => Some(2),
+            "four" => Some(4),
+            "eight" => Some(8),
+            "sixteen" => Some(16),
+            _ => None,
+        })
+    };
+    words.windows(2).find_map(|p| if p[1].starts_with("bar") { num(p[0]) } else { None }).filter(|n| (1..=64).contains(n))
+}
+
 /// A plain-words request to listen to a track and rebuild it in Live: "listen to this track and
 /// make a jam in ableton", "recreate this song as industrial", "remake C:\music\song.mp3".
 /// Returns where to listen and the style asked for, if any.
@@ -347,6 +374,15 @@ pub fn intent(q: &str) -> Option<(Source, Option<Style>)> {
     let words: Vec<&str> = l.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
     let mut secs = None;
     for (i, w) in words.iter().enumerate() {
+        // "a minute", "half a minute", "two minutes"
+        if w.starts_with("min") && i > 0 {
+            let before = words[i - 1];
+            let n = match before { "a" | "one" => Some(1.0), "two" => Some(2.0), "three" => Some(3.0), _ => None };
+            if let Some(n) = n {
+                secs = Some(if i > 1 && words[i - 2] == "half" { 30.0 } else { n * 60.0 });
+                continue;
+            }
+        }
         let (num, unit) = match w.find(|c: char| !c.is_ascii_digit() && c != '.') {
             Some(k) if k > 0 => (&w[..k], &w[k..]),
             None => (*w, words.get(i + 1).copied().unwrap_or("")),
@@ -363,7 +399,7 @@ pub fn intent(q: &str) -> Option<(Source, Option<Style>)> {
     let style = words.iter().filter(|w| !w.contains('\\') && !w.contains('/')).find_map(|w| Style::parse(w.trim_matches(|c: char| !c.is_alphanumeric())));
     let src = match file {
         Some(f) => Source::File(f),
-        None => Source::Playing(secs.unwrap_or(45.0).clamp(10.0, 600.0)),
+        None => Source::Playing(secs.unwrap_or_else(default_secs).clamp(8.0, 600.0)),
     };
     Some((src, style))
 }
@@ -371,6 +407,11 @@ pub fn intent(q: &str) -> Option<(Source, Option<Style>)> {
 /// Listen and rebuild, telling `say` how it's going. Stops Live's playback first, so a
 /// recording hears the song and not Live.
 pub fn run(src: Source, style: Option<Style>, say: &dyn Fn(String)) -> anyhow::Result<String> {
+    run_loop(src, style, None, say)
+}
+
+/// As `run`, with the loop length asked for (bars), if any.
+pub fn run_loop(src: Source, style: Option<Style>, loop_bars: Option<usize>, say: &dyn Fn(String)) -> anyhow::Result<String> {
     // Live has to be there before we spend a minute listening
     match Daw::connect().and_then(|d| d.query("/live/application/get/version", &[]).map(|_| ())) {
         Ok(()) => {}
@@ -403,7 +444,128 @@ pub fn run(src: Source, style: Option<Style>, say: &dyn Fn(String)) -> anyhow::R
     let h = listen(&clip)?;
     let st = style.unwrap_or_else(|| guess_for(&h));
     say(format!("{:.0} BPM, {}: building it in Ableton with {} sounds", h.bpm, h.key_name, st.name()));
+    let h = seamless(&h, loop_bars);
+    say(format!("{:.0} BPM, {}: a {}-bar loop, building it in Ableton with {} sounds", h.bpm, h.key_name, h.bars, st.name()));
     build(&h, st, true)
+}
+
+/// Which bars of `h` make the best loop: `bars` long if asked, else the length (1, 2, 4, 8 or 16
+/// bars) and start whose notes the following bars repeat most closely, so the clip's end runs back
+/// into its start as the song itself would. Ties go to the longer loop.
+pub fn best_loop(h: &Heard, bars: Option<usize>) -> (usize, usize, f32) {
+    let total = h.bars.max(1);
+    // each part's notes in a window as (part, pitch, sixteenth): drums by drum, the rest by pitch
+    // class (an octave slip is still the same part of the tune)
+    let cells = |from: usize, len: usize| -> Vec<(usize, u8, i32)> {
+        let (a, b) = (from as f32 * 4.0, (from + len) as f32 * 4.0);
+        let mut v = Vec::new();
+        for (pi, (part, notes)) in h.parts.iter().enumerate() {
+            for n in notes.iter().filter(|n| n.start >= a - 0.12 && n.start < b - 0.12) {
+                let pitch = if *part == "drums" { n.pitch } else { n.pitch % 12 };
+                v.push((pi, pitch, ((n.start - a) * 4.0).round() as i32));
+            }
+        }
+        v.sort();
+        v.dedup();
+        v
+    };
+    // how alike two windows are, forgiving a sixteenth either way (a listening error, a push)
+    let alike = |x: usize, y: usize, len: usize| -> Option<f32> {
+        let (p, q) = (cells(x, len), cells(y, len));
+        if p.len() + q.len() < 4 {
+            return None;
+        }
+        let hit = |a: &Vec<(usize, u8, i32)>, b: &Vec<(usize, u8, i32)>| a.iter().filter(|c| (-1..=1).any(|d| b.binary_search(&(c.0, c.1, c.2 + d)).is_ok())).count();
+        Some((hit(&p, &q) + hit(&q, &p)) as f32 / (p.len() + q.len()) as f32)
+    };
+    // the first and last bars are usually cut off by when the recording started and stopped
+    let (lo, hi) = if total >= 6 { (1, total - 1) } else { (0, total) };
+    let lens: Vec<usize> = match bars {
+        Some(b) => vec![b.clamp(1, total)],
+        None => [16usize, 8, 4, 2, 1].into_iter().filter(|&l| l <= hi - lo).collect(),
+    };
+    let lens = if lens.is_empty() { vec![total] } else { lens };
+    let mut all = Vec::new();
+    for &len in &lens {
+        let (lo, hi) = if len <= hi - lo { (lo, hi) } else { (0, total) };
+        for from in lo..=(hi - len) {
+            // how well it repeats: against every other whole turn of it in what was heard
+            let mut sum = 0.0;
+            let mut n = 0;
+            let mut k = from % len;
+            while k + len <= hi {
+                if k != from && k >= lo {
+                    if let Some(a) = alike(from, k, len) {
+                        sum += a;
+                        n += 1;
+                    }
+                }
+                k += len;
+            }
+            let s = if n > 0 { sum / n as f32 } else { 0.3 };
+            // songs think in 4- and 8-bar phrases; a 1- or 2-bar loop has to be clearly right
+            let prior = match len { 1 => -0.15, 2 => -0.07, 4 => 0.0, 8 => 0.03, _ => 0.0 };
+            all.push((from, len, s + prior));
+        }
+    }
+    let top = all.iter().map(|x| x.2).fold(f32::MIN, f32::max);
+    let len = all.iter().find(|x| x.2 >= top - 1e-4).map(|x| x.1).unwrap_or(lens[0]);
+    if std::env::var("LOOKOUT_LOOP_DEBUG").is_ok() {
+        for l in &lens {
+            let b = all.iter().filter(|x| x.1 == *l).map(|x| x.2).fold(f32::MIN, f32::max);
+            eprintln!("loop {l} bars: best {b:.2}");
+        }
+    }
+    // every turn of a repeating groove repeats as well as the others: start at the earliest one
+    // that's about as good, which is where the phrase first comes in (after an intro)
+    // and of those, one that starts on the home chord (the key's tonic), as most phrases do
+    let tonic = h.key_name.split_whitespace().next().unwrap_or("").to_string();
+    let home = |from: usize| {
+        h.chords.get(from).is_some_and(|c| c.starts_with(&tonic) && !c[tonic.len()..].starts_with(['#', 'b', '♯', '♭']))
+    };
+    let near: Vec<&(usize, usize, f32)> = all.iter().filter(|x| x.1 == len && x.2 >= top - 0.03).collect();
+    **near.iter().filter(|x| home(x.0)).min_by_key(|x| x.0).or(near.iter().min_by_key(|x| x.0)).unwrap_or(&&(0, len, top))
+}
+
+/// Cut `h` down to one seamless loop (see `best_loop`): notes moved to start at 0, a hit played a
+/// hair early for the downbeat after the loop wraps round to its start, notes still ringing at the
+/// loop's start come in held, and nothing runs past the end.
+pub fn seamless(h: &Heard, bars: Option<usize>) -> Heard {
+    let (from, len, _) = best_loop(h, bars);
+    let (a, b) = (from as f32 * 4.0, (from + len) as f32 * 4.0);
+    let span = b - a;
+    let early = 0.12;
+    let mut out = h.clone();
+    for (part, notes) in out.parts.iter_mut() {
+        let mut v = Vec::new();
+        for n in notes.iter() {
+            let mut start = n.start - a;
+            if start >= span - early && start < span + early {
+                start = 0.0; // the next downbeat, a little early: it's this loop's first beat
+            } else if start < 0.0 && start >= -early {
+                start = 0.0;
+            } else if start < 0.0 {
+                // held over from before the loop (a pad, a long bass note): comes in held
+                let left = n.start + n.dur - a;
+                if *part != "drums" && left >= 0.5 {
+                    v.push(Note { pitch: n.pitch, start: 0.0, dur: left.min(span), vel: n.vel });
+                }
+                continue;
+            } else if start >= span {
+                continue;
+            }
+            let dur = n.dur.min(span - start - 0.01).max(0.05);
+            v.push(Note { pitch: n.pitch, start, dur, vel: n.vel });
+        }
+        v.sort_by(|x, y| x.start.total_cmp(&y.start).then(x.pitch.cmp(&y.pitch)));
+        v.dedup_by(|x, y| x.pitch == y.pitch && (x.start - y.start).abs() < 0.05);
+        *notes = v;
+    }
+    out.chords = h.chords.iter().skip(from).take(len).cloned().collect();
+    out.bars = len;
+    out.secs = span * 60.0 / h.bpm.max(1.0);
+    out.name = format!("{} (bars {}–{})", h.name, from + 1, from + len);
+    out
 }
 
 /// Two groups in some values (log scale, 2-means): (threshold, how far apart the group centres are).
@@ -765,6 +927,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rebuild_is_one_seamless_loop() {
+        // 2 bars of a sparse intro, then a 4-bar groove repeated 3 times (14 bars, as heard)
+        let n = |pitch: u8, start: f32, dur: f32| Note { pitch, start, dur, vel: 100 };
+        let mut drums = vec![n(36, 0.0, 0.25), n(38, 6.0, 0.25)];
+        let mut bass = Vec::new();
+        let roots = [45u8, 41, 48, 43];
+        for rep in 0..3 {
+            for bar in 0..4 {
+                let b = (2 + rep * 4 + bar) as f32 * 4.0;
+                for q in 0..4 {
+                    // the kick on the first downbeat is played a hair early
+                    let at = if bar == 0 && q == 0 && rep > 0 { b - 0.05 } else { b + q as f32 };
+                    drums.push(n(36, at, 0.25));
+                }
+                drums.push(n(38, b + 1.0, 0.25));
+                drums.push(n(38, b + 3.0, 0.25));
+                // the bass holds two beats past the bar on the last bar: it must not overrun
+                bass.push(n(roots[bar], b, if bar == 3 { 6.0 } else { 4.0 }));
+            }
+        }
+        let h = Heard {
+            name: "song".into(), secs: 30.0, bpm: 112.0, tempo_confidence: 0.9, swing: None,
+            root: 9, minor: true, key_name: "A minor".into(), bars: 14,
+            parts: vec![("drums", drums), ("bass", bass)],
+            chords: (0..14).map(|i| format!("c{i}")).collect(), isolated: false,
+        };
+        let l = seamless(&h, None);
+        assert_eq!(l.bars, 4, "the groove is 4 bars: {}", l.name);
+        let (from, _, _) = best_loop(&h, None);
+        assert_eq!((from - 2) % 4, 0, "it starts on the groove's first bar, not mid-phrase ({})", l.name);
+        let span = 16.0;
+        for (part, notes) in &l.parts {
+            assert!(notes.iter().all(|n| n.start >= 0.0 && n.start + n.dur <= span + 1e-3), "{part} runs past the loop");
+        }
+        let drums = &l.parts[0].1;
+        assert!(drums.iter().any(|x| x.pitch == 36 && x.start == 0.0), "the loop starts on the kick");
+        assert_eq!(drums.iter().filter(|x| x.pitch == 36).count(), 16, "one kick per beat, the early one wrapped, none doubled");
+        assert_eq!(l.chords.len(), 4);
+        // asked for 8 bars: 8 it is
+        assert_eq!(seamless(&h, Some(8)).bars, 8);
+    }
+
+    #[test]
+    fn loop_and_listening_lengths_from_words() {
+        assert_eq!(loop_bars_in("rebuild this as an 8 bar loop"), Some(8));
+        assert_eq!(loop_bars_in("make a four-bar loop of this"), Some(4));
+        assert_eq!(loop_bars_in("rebuild this"), None);
+        let secs = |q: &str| match intent(q) { Some((Source::Playing(s), _)) => s, _ => -1.0 };
+        assert_eq!(secs("listen for 20 seconds and rebuild this"), 20.0);
+        assert_eq!(secs("listen for half a minute and rebuild this"), 30.0);
+        assert_eq!(secs("rebuild what's playing for two minutes"), 120.0);
+        assert_eq!(secs("rebuild this"), default_secs());
+    }
+
+    #[test]
     fn swung_steps_land_late() {
         let straight = [0.0, 0.25, 0.5, 0.75];
         let swung = [0.0, 0.3, 0.5, 0.8];
@@ -896,6 +1113,28 @@ mod tests {
                 (*part, best.0, best.1)
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn the_demo_song_loops_on_its_phrase() {
+        // NOISENERD_DEMO=…/noisenerd/demo cargo test --release the_demo_song_loops -- --ignored --nocapture
+        let dir = std::path::PathBuf::from(std::env::var("NOISENERD_DEMO").unwrap());
+        let clip = noisenerd::audio::load_file(&dir.join("demo-melody-1.wav")).unwrap();
+        let bar8 = (clip.sample_rate as f32 * clip.duration().min(8.0 * 4.0 * 60.0 / 100.0)) as usize;
+        let mut c = clip.clone();
+        // a recording that starts 1.3 s into the song and runs three times round
+        let s = &clip.samples[..bar8.min(clip.samples.len())];
+        let off = (clip.sample_rate as f32 * 1.3) as usize;
+        c.samples = s.repeat(3)[off..].to_vec();
+        let h = listen_with(&c, None).unwrap();
+        let l = seamless(&h, None);
+        println!("heard {} bars at {:.1} BPM, key {}; all chords {:?}", h.bars, h.bpm, h.key_name, h.chords);
+        println!("loop: {} ({} bars), chords {:?}", l.name, l.bars, l.chords);
+        for (p, n) in &l.parts {
+            println!("  {p}: {} notes, last ends at {:.2} of {}", n.len(), n.iter().map(|x| x.start + x.dur).fold(0.0, f32::max), l.bars * 4);
+        }
+        assert!(l.bars == 8 || l.bars == 4, "the demo repeats every 8 bars");
     }
 
     #[test]

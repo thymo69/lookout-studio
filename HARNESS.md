@@ -301,3 +301,18 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   auto-gain and a silence gate. Each of the 18 lights around the orb is one band: sub and kick
   nearest the orb, then bass, the body of the chords, voices and leads, snares, hats and air at
   the arm tips (the two arms take alternate bands). Low parts glow deeper violet, high ones paler.
+
+## Rebuilds are seamless loops, and listen as long as you like
+
+- `recreate::seamless` cuts what was heard down to one loop. `best_loop` tries 1, 2, 4, 8 and 16
+  bars at every start (skipping the cut-off first and last bars). It scores each by how closely
+  the other turns of it match, with notes compared by drum or pitch class and forgiving a
+  sixteenth either way. 4- and 8-bar phrases are favoured. Among near-equal starts it takes one on
+  the key's home chord, else the earliest.
+- At the seam: a hit played a hair early for the next downbeat wraps to beat 1; a pad or bass note
+  still ringing at the start comes in held; nothing runs past the end.
+- Loop length in words: "as an 8 bar loop", "a four-bar loop", `/recreate 30s 8 bars`.
+- Listening length in words: "for 20 seconds", "half a minute", "two minutes". Otherwise the tray's
+  Options → "Rebuild listens for" (15 s to 2 min; 45 s by default, kept until Lookout quits).
+- Offline check: `NOISENERD_DEMO=…/noisenerd/demo cargo test --release the_demo_song_loops -- --ignored --nocapture`
+  (the demo, started 1.3 s in and run three times round, gives an 8-bar loop).

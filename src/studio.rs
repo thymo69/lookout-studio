@@ -16,7 +16,8 @@ pub enum Intent {
     /// listen to the mix; fix = move the faders
     Check { fix: bool, parts: bool },
     /// listen to a track and rebuild it in Live
-    Recreate(Source, Option<Style>),
+    /// where to listen, the style, and the loop length asked for (bars)
+    Recreate(Source, Option<Style>, Option<usize>),
     /// build around the loop you've been playing
     FromLoop(String),
     /// the play-along bass: "on", "off", a style
@@ -68,15 +69,16 @@ pub fn route(q: &str, has_session: bool) -> Intent {
             "arrange" | "song" => Intent::Arrange,
             "check" => Intent::Check { fix: !(rest.contains("only") || rest.contains("report")), parts: !rest.contains("quick") },
             "recreate" => {
-                let words: Vec<&str> = orig_rest.split_whitespace().collect();
+                let bars = recreate::loop_bars_in(&orig_rest);
+                let words: Vec<&str> = orig_rest.split_whitespace().filter(|w| !w.to_lowercase().starts_with("bar") && (bars.is_none() || w.parse::<usize>().ok() != bars)).collect();
                 let style = words.last().and_then(|w| Style::parse(w));
                 let what = if style.is_some() { words[..words.len() - 1].join(" ") } else { words.join(" ") };
-                let src = match what.parse::<f32>() {
+                let src = match what.trim_end_matches('s').parse::<f32>() {
                     Ok(secs) => Source::Playing(secs),
                     Err(_) if !what.is_empty() => Source::File(what.trim_matches('"').to_string()),
-                    Err(_) => Source::Playing(45.0),
+                    Err(_) => Source::Playing(recreate::default_secs()),
                 };
-                Intent::Recreate(src, style)
+                Intent::Recreate(src, style, bars)
             }
             "listen" | "loop" => Intent::FromLoop(rest.to_string()),
             "jam" => Intent::Jam(rest.to_string()),
@@ -101,7 +103,7 @@ pub fn route(q: &str, has_session: bool) -> Intent {
         return Intent::Tuner;
     }
     if let Some((src, style)) = recreate::intent(q) {
-        return Intent::Recreate(src, style);
+        return Intent::Recreate(src, style, recreate::loop_bars_in(q));
     }
     if has(&["jam with me", "play along", "jam along"]) || l == "jam" || l == "jam on" {
         return Intent::Jam("on".into());
@@ -174,7 +176,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
             crate::mixcheck::check(&mut sess, &device, 0.0, fix, 2, parts)
         }
-        Intent::Recreate(src, style) => recreate::run(src, style, say),
+        Intent::Recreate(src, style, bars) => recreate::run_loop(src, style, bars, say),
         Intent::FromLoop(req) => {
             let Some(h) = crate::jam::heard_song().lock().unwrap().clone() else {
                 return Some("nothing heard yet: play your loop twice through, then ask again".into());
@@ -220,8 +222,8 @@ mod tests {
     fn plain_words_find_the_studio() {
         let r = |q: &str| route(q, true);
         assert!(matches!(r("make a lofi hiphop beat in ableton"), Intent::Sketch(_)));
-        assert!(matches!(r("listen to this track and make a jam in ableton"), Intent::Recreate(Source::Playing(_), None)));
-        assert!(matches!(r("remake C:\\music\\a.mp3 as jungle"), Intent::Recreate(Source::File(_), Some(Style::Jungle))));
+        assert!(matches!(r("listen to this track and make a jam in ableton"), Intent::Recreate(Source::Playing(_), None, None)));
+        assert!(matches!(r("remake C:\\music\\a.mp3 as jungle"), Intent::Recreate(Source::File(_), Some(Style::Jungle), None)));
         assert_eq!(r("check the mix"), Intent::Check { fix: false, parts: true });
         assert_eq!(r("fix the mix"), Intent::Check { fix: true, parts: true });
         assert_eq!(r("turn it into a song"), Intent::Arrange);
@@ -242,7 +244,9 @@ mod tests {
         assert_eq!(r("/sketch house in F"), Intent::Sketch("house in F".into()));
         assert_eq!(r("/make it darker"), Intent::Change("make it darker".into()));
         assert_eq!(r("/check only"), Intent::Check { fix: false, parts: true });
-        assert_eq!(r("/recreate 60 industrial"), Intent::Recreate(Source::Playing(60.0), Some(Style::Industrial)));
+        assert_eq!(r("/recreate 60 industrial"), Intent::Recreate(Source::Playing(60.0), Some(Style::Industrial), None));
+        assert_eq!(r("/recreate 30s 8 bars"), Intent::Recreate(Source::Playing(30.0), None, Some(8)));
+        assert!(matches!(r("listen for a minute and rebuild this as a 4 bar loop"), Intent::Recreate(Source::Playing(s), None, Some(4)) if s == 60.0));
         assert_eq!(r("/do open calculator"), Intent::Do("open calculator".into()));
         assert_eq!(r("/midi off"), Intent::Midi(Some(false)));
         assert_eq!(r("/watch"), Intent::Watch(None));
