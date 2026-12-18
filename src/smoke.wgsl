@@ -6,7 +6,7 @@ struct U {
     w: vec4<f32>,    // weight of each still
     a: vec4<f32>,    // time, energy, alpha, edge mask on (1) / off (0)
     b: vec4<f32>,    // screen size (points), this window's origin on the screen (points)
-    c: vec4<f32>,    // pixels per point, feather (points; 0 = none), audio glow 0..1, -
+    c: vec4<f32>,    // pixels per point, feather (points; 0 = none), audio glow 0..1, seconds since the beat
     r: vec4<f32>,    // veil rect in this window (points): min x, min y, max x, max y
 };
 @group(0) @binding(0) var<uniform> u: U;
@@ -75,33 +75,97 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let breath = (0.55 + 0.6 * fbm(q * 1.3 + vec2<f32>(warp * 1.8, t * 0.02)))
         * (0.78 + 0.22 * sin(t * 6.2832 / (7.0 - 2.5 * energy)));
     d = clamp(d * breath, 0.0, 1.0);
-    // alpha shaped up (partial alpha reads weak on this window). Over the whole screen the fog
-    // hugs the border: a band about a twelfth of the screen deep whose inner edge wanders with
-    // the noise, so it reads as fog creeping in, not a frame; the rest stays almost clear.
-    var m = 1.0;
-    var glow = 0.0;
+    // Over the whole screen (edge mode) the border is a ring of pale cumulus: puffy billows that
+    // lean in from the edge, lit near-white where they face the light (up and left) and soft
+    // lavender in their creases, fading to clear inward. On each beat the ring swells a little and
+    // a ripple runs along it; louder sound tints it a touch more lavender.
     if (u.a.w > 0.5) {
         let sz = u.b.xy;
         let dpt = min(min(pt.x, pt.y), min(sz.x - pt.x, sz.y - pt.y));
-        let band = min(sz.x, sz.y) * 0.085;
-        let wob = (fbm(q * 2.6 + vec2<f32>(t * 0.04, -t * 0.03)) - 0.5) * band * 1.0;
-        let e = 1.0 - smoothstep(band * 0.1, max(band + wob, band * 0.3), dpt);
-        m = 0.015 + 0.985 * pow(e, 1.5);
-        // the violet glow hugs the very edge and swells with the sound
+        let since = u.c.w;
+        let beat = exp(-since * 6.0);
         let g = u.c.z;
-        let gw = band * (0.45 + 0.45 * g);
-        glow = exp(-dpt / gw) * (0.08 + 0.6 * g) * (0.88 + 0.12 * sin(t * 1.7 + warp * 3.0));
+        // wind from the orb: each beat is a gust that leaves the orb (top centre) and travels out
+        // across the screen, so it reaches the near border first and the far corners last; the
+        // louder the sound, the stronger it blows
+        let orb = vec2<f32>(sz.x * 0.5, 96.0);
+        let away = pt - orb;
+        let dist = length(away);
+        let dir = away / max(dist, 1.0);
+        let arrive = since - dist / 1100.0;
+        let gust = select(0.0, exp(-arrive * 4.0) * (1.0 - exp(-arrive * 40.0)), arrive > 0.0) * (0.45 + 0.9 * g);
+        let band = min(sz.x, sz.y) * 0.055 * (1.0 + 0.3 * beat);
+        let along = (pt.x + pt.y) / max(sz.x, sz.y);
+        let ripple = sin(along * 26.0 - t * 5.0) * beat;
+        // how near the edge, with the clouds' outline pushed in and out by the billows
+        // churn, like smoke in a scrying orb: the clouds are pushed through a curl-noise swirl
+        // that itself turns over time, twice over (folding in on itself), so they roil in place
+        // rather than slide; the second fold turns the other way. The beat stirs it a little.
+        // little twirls here and there: a few vortices, each born at a random spot along the
+        // border, winding the mist into a spiral over a few seconds, then unwinding as it fades
+        // the gust pushes the mist outward (sample from nearer the orb) and streaks it along the wind
+        var tp = pt - dir * gust * band * 0.9;
+        for (var k = 0; k < 6; k++) {
+            let kf = f32(k);
+            let period = 5.0 + kf * 1.3;
+            let ph = t / period + kf * 0.37;
+            let cyc = floor(ph);
+            let life = fract(ph);
+            let h1 = hash(vec2<f32>(cyc, kf * 7.1));
+            let h2 = hash(vec2<f32>(kf * 3.3, cyc + 1.7));
+            // a point on the border, a little way in
+            let per = h1 * 4.0;
+            let inset = band * (0.5 + 0.7 * h2);
+            var cpos = vec2<f32>(0.0, 0.0);
+            if (per < 1.0) { cpos = vec2<f32>(per * sz.x, inset); }
+            else if (per < 2.0) { cpos = vec2<f32>(sz.x - inset, (per - 1.0) * sz.y); }
+            else if (per < 3.0) { cpos = vec2<f32>((per - 2.0) * sz.x, sz.y - inset); }
+            else { cpos = vec2<f32>(inset, (per - 3.0) * sz.y); }
+            let rad = band * (0.9 + 0.8 * h2);
+            let rel = tp - cpos;
+            let fall = exp(-dot(rel, rel) / (rad * rad));
+            // winds up then lets go; alternate twirls turn the other way
+            let turn = sin(life * 3.14159) * 3.2 * fall * select(1.0, -1.0, (k & 1) == 1);
+            let cs = cos(turn);
+            let sn = sin(turn);
+            tp = cpos + vec2<f32>(rel.x * cs - rel.y * sn, rel.x * sn + rel.y * cs);
+        }
+        let c0 = vec2<f32>(tp.x / sz.x * aspect, tp.y / sz.y) * 3.2;
+        let stir = 0.22 + 0.10 * beat + 0.06 * g;
+        let w1 = curl(c0 * 0.7 + vec2<f32>(sin(t * 0.07), cos(t * 0.05)) * 1.3 + t * 0.03);
+        let c1 = c0 + w1 * stir;
+        let w2 = curl(c1 * 1.3 - vec2<f32>(cos(t * 0.09), sin(t * 0.06)) * 1.1 - t * 0.04);
+        let cq = c1 - w2 * stir * 0.6 + flow * 0.4;
+        let big = fbm(cq);
+        let reach = band * (1.25 + 1.6 * (big - 0.5) + 0.35 * ripple - 0.35 * gust);
+        let near = 1.0 - smoothstep(0.0, max(reach, band * 0.3), dpt);
+        // puffy: a second, finer octave carves the round lobes; the edge is soft but defined
+        // streaks: during a gust the fine lobes stretch along the wind
+        let along_w = dot(cq, vec2<f32>(dir.x, dir.y));
+        let across_w = dot(cq, vec2<f32>(-dir.y, dir.x));
+        let stretched = vec2<f32>(along_w / (1.0 + 2.5 * gust), across_w);
+        let lobes = mix(fbm(cq * 2.3 + vec2<f32>(3.1, 7.7)), fbm(stretched * 2.3 + vec2<f32>(3.1, 7.7) - dir * t * 0.3), clamp(gust, 0.0, 1.0));
+        let cloud = smoothstep(0.30, 0.75, near * 0.85 + (lobes - 0.5) * 0.55 + (big - 0.5) * 0.4);
+        // light from the upper left: brighter where the density rises towards the light
+        let ld = vec2<f32>(-0.06, -0.06);
+        let lit = clamp(0.62 + (fbm(cq + ld) - big) * 3.0 + (fbm(cq * 2.3 + vec2<f32>(3.1, 7.7) + ld * 2.3) - lobes) * 1.8, 0.0, 1.0);
+        let lavender = vec3<f32>(0.76, 0.72, 0.88);
+        let white = vec3<f32>(0.985, 0.98, 1.0);
+        let col = mix(mix(lavender, white, lit), vec3<f32>(0.70, 0.62, 0.92), 0.25 * g + 0.15 * beat);
+        // a faint lavender bloom right at the edge, breathing with the sound
+        let bloom = exp(-dpt / (band * 0.35)) * (0.03 + 0.18 * g + 0.08 * beat);
+        // light and see-through, like the reference: pale clouds over the screen, never a wall
+        let alpha = clamp(cloud * cloud * (0.30 + 0.18 * d) * u.a.z + bloom, 0.0, 0.55);
+        return vec4<f32>(col * alpha, alpha);
     }
+    // a small veil (behind panels and the line): the stills, feathered to its clip edge
+    var m = 1.0;
     if (u.c.y > 0.0) {
         let lp = frag.xy / u.c.x;
         let dd = max(max(u.r.x - lp.x, lp.x - u.r.z), max(u.r.y - lp.y, lp.y - u.r.w));
         m = m * (1.0 - smoothstep(-u.c.y, 0.0, dd));
     }
     let alpha = clamp(pow(d, 0.75) * 1.35 * m * u.a.z, 0.0, 0.9);
-    // fog near the glow picks up its colour
-    let tint = clamp(glow * 1.5, 0.0, 0.6);
-    let col = mix(mix(vec3<f32>(0.52, 0.48, 0.66), vec3<f32>(0.9, 0.88, 0.97), d), vec3<f32>(0.72, 0.55, 1.0), tint);
-    let gl = clamp(glow * u.a.z, 0.0, 0.7);
-    let violet = vec3<f32>(0.62, 0.40, 0.98);
-    return vec4<f32>(col * alpha + violet * gl, clamp(alpha + gl * 0.55, 0.0, 0.92));
+    let col = mix(vec3<f32>(0.52, 0.48, 0.66), vec3<f32>(0.9, 0.88, 0.97), d);
+    return vec4<f32>(col * alpha, alpha);
 }

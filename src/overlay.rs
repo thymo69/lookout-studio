@@ -158,28 +158,9 @@ pub fn flicker(t: f32) -> f32 {
 
 /// Fog creeping in unevenly from the screen edges over a slight darkening, with faint grain in it.
 pub fn draw_fog(painter: &egui::Painter, screen: Rect, t: f32, k: f32) {
-    // the edges sink a little into darkness first
-    glow(painter, screen, 120.0, &mut |_, _| ([0, 0, 0], 0.2, 1.0));
-    glow(painter, screen, 160.0, &mut |side, along| {
-        let a = (along * 0.004 + t * 0.13 + side * 7.0).sin() * 0.6 + (along * 0.011 - t * 0.21 + side * 3.0).sin() * 0.4;
-        let n = 0.5 + 0.5 * a;
-        (FOG, 0.16 * (0.55 + 0.45 * n) * k, 0.4 + 0.8 * n)
-    });
-    // grain lives only inside the fog band and changes every frame, like film
-    let frame = (t * 24.0) as u32;
-    let band = 90.0;
-    for i in 0..260u32 {
-        let base = frame.wrapping_mul(1009).wrapping_add(i.wrapping_mul(3));
-        let (h1, h2, h3) = (hash(base), hash(base + 1), hash(base + 2));
-        let d = h2.powf(2.2) * band;
-        let pos = match (h1 * 4.0) as u32 {
-            0 => Pos2::new(screen.min.x + h3 * screen.width(), screen.min.y + d),
-            1 => Pos2::new(screen.max.x - d, screen.min.y + h3 * screen.height()),
-            2 => Pos2::new(screen.min.x + h3 * screen.width(), screen.max.y - d),
-            _ => Pos2::new(screen.min.x + d, screen.min.y + h3 * screen.height()),
-        };
-        painter.circle_filled(pos, 0.8, col([196, 186, 214], 0.1 * (1.0 - d / band) * k));
-    }
+    // only a breath of darkness at the very edge; the clouds are the shader's
+    let _ = (t, k);
+    glow(painter, screen, 60.0, &mut |_, _| ([0, 0, 0], 0.06, 1.0));
 }
 
 /// The input panel's size in physical pixels.
@@ -1319,6 +1300,15 @@ impl eframe::App for Overlay {
         let k = if target > self.glow { 1.0 - (-dt * 18.0).exp() } else { 1.0 - (-dt * 2.5).exp() };
         self.glow += (target - self.glow) * k;
         crate::smoke::set_glow(self.glow);
+        // seconds since the last beat heard (while a beat is going), for the gusts in the mist
+        let since_beat = {
+            let j = crate::jam::view().lock().unwrap();
+            match j.last_beat {
+                Some(b) if j.bpm > 0.0 && b.elapsed().as_secs_f32() < 4.0 * 60.0 / j.bpm => b.elapsed().as_secs_f32(),
+                _ => 100.0,
+            }
+        };
+        crate::smoke::set_beat(since_beat);
         if std::env::var("LOOKOUT_GLOW_DEBUG").is_ok() && (t * 2.0).fract() < dt * 2.0 {
             eprintln!("glow {:.2} level {:?} dB peak {:.1}", self.glow, db, self.glow_peak);
         }

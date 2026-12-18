@@ -196,6 +196,13 @@ pub fn set_glow(g: f32) {
     GLOW.store(g.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
+static BEAT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x42c8_0000); // 100.0
+/// Seconds since the last beat Lookout heard (large when there's no beat): each beat is a gust
+/// blowing out from the orb, reaching the border a moment later.
+pub fn set_beat(since: f32) {
+    BEAT.store(since.clamp(0.0, 100.0).to_bits(), Ordering::Relaxed);
+}
+
 pub fn paint(painter: &egui::Painter, screen: egui::Rect, t: f32, energy: f32, alpha: f32, edge: bool, feather: f32) {
     let ctx = painter.ctx();
     let rect = painter.clip_rect().intersect(ctx.content_rect());
@@ -215,7 +222,7 @@ pub fn paint(painter: &egui::Painter, screen: egui::Rect, t: f32, energy: f32, a
         w[0], w[1], w[2], w[3],
         t, energy, alpha, if edge { 1.0 } else { 0.0 },
         screen.width(), screen.height(), origin.x, origin.y,
-        ctx.pixels_per_point(), feather, f32::from_bits(GLOW.load(Ordering::Relaxed)), 0.0,
+        ctx.pixels_per_point(), feather, f32::from_bits(GLOW.load(Ordering::Relaxed)), f32::from_bits(BEAT.load(Ordering::Relaxed)),
         rect.min.x, rect.min.y, rect.max.x, rect.max.y,
     ];
     let slot = SLOT.fetch_add(1, Ordering::Relaxed) % SLOTS;

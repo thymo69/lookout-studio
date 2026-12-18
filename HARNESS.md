@@ -281,3 +281,15 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - Releases are in beats, so they follow the tempo.
 - Plain words: "more pump", "sidechain it harder", "less pump", "no sidechain" (also "pump", "ducking"). "No effects on the bass" also removes its sidechain. Listen-and-recreate builds get the style's sidechain too.
 - Needs the updated `abletonosc/lookout-additions.patch` (`/live/device/sidechain`); reload AbletonOSC or restart Live after applying it.
+
+## The border: pale cumulus that churns, twirls and blows on the beat
+
+- The screen edge is a thin ring of pale lavender-white cumulus (`smoke.wgsl`, edge mode): puffy
+  billows lit from the upper left, see-through, clear in the middle of the screen.
+- It churns like smoke in a scrying orb: a two-fold curl-noise swirl that turns over time.
+- Six little twirls are born at random spots along the edge, wind the mist into a spiral over a
+  few seconds, and unwind as they fade (alternate ones turn the other way).
+- Each beat is a gust blowing out from the orb: it reaches the top edge first and the far corners
+  last, pushes the mist outward and streaks it along the wind. Louder sound blows harder.
+  Lookout passes seconds-since-the-beat (`smoke::set_beat`) from `jam::view()`.
+- The old grain and the heavy edge darkening are gone; only a faint shadow remains.
