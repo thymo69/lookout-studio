@@ -287,8 +287,8 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - The screen edge is a thin ring of pale lavender-white cumulus (`smoke.wgsl`, edge mode): puffy
   billows lit from the upper left, see-through, clear in the middle of the screen.
 - It churns like smoke in a scrying orb: a two-fold curl-noise swirl that turns over time.
-- Six little twirls are born at random spots along the edge, wind the mist into a spiral over a
-  few seconds, and unwind as they fade (alternate ones turn the other way).
+- Four twirls are real vortices: the mist spins fastest at the core (about 1.5 turns) and slower
+  outward, winding it into log-spiral streaks with clear gaps; each rolls up, holds, frays out.
 - Each beat is a gust blowing out from the orb: it reaches the top edge first and the far corners
   last, pushes the mist outward and streaks it along the wind. Louder sound blows harder.
   Lookout passes seconds-since-the-beat (`smoke::set_beat`) from `jam::view()`.

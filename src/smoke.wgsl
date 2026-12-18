@@ -105,30 +105,47 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // border, winding the mist into a spiral over a few seconds, then unwinding as it fades
         // the gust pushes the mist outward (sample from nearer the orb) and streaks it along the wind
         var tp = pt - dir * gust * band * 0.9;
-        for (var k = 0; k < 6; k++) {
+        // Each twirl is a real vortex, like a curl of smoke rolling into itself: the mist spins
+        // fastest at the core and slower outward, so whatever noise passes through is wound into
+        // thin streaks spiralling in (several turns at the centre, a gentle bend at the rim).
+        // A log-spiral of arms lights the streaks, with clear gaps between them. Four of them,
+        // each living a few seconds at a random spot near the border, leaning into the screen.
+        var arms = 0.0;
+        var swirl = 0.0;
+        for (var k = 0; k < 4; k++) {
             let kf = f32(k);
-            let period = 5.0 + kf * 1.3;
-            let ph = t / period + kf * 0.37;
+            let period = 7.0 + kf * 1.9;
+            let ph = t / period + kf * 0.29;
             let cyc = floor(ph);
             let life = fract(ph);
             let h1 = hash(vec2<f32>(cyc, kf * 7.1));
             let h2 = hash(vec2<f32>(kf * 3.3, cyc + 1.7));
-            // a point on the border, a little way in
             let per = h1 * 4.0;
-            let inset = band * (0.5 + 0.7 * h2);
+            let inset = band * (0.8 + 0.9 * h2);
             var cpos = vec2<f32>(0.0, 0.0);
             if (per < 1.0) { cpos = vec2<f32>(per * sz.x, inset); }
             else if (per < 2.0) { cpos = vec2<f32>(sz.x - inset, (per - 1.0) * sz.y); }
             else if (per < 3.0) { cpos = vec2<f32>((per - 2.0) * sz.x, sz.y - inset); }
             else { cpos = vec2<f32>(inset, (per - 3.0) * sz.y); }
-            let rad = band * (0.9 + 0.8 * h2);
+            let rad = band * (1.5 + 1.0 * h2);
+            let sgn = select(1.0, -1.0, (k & 1) == 1);
+            // rolls up, holds, then frays out
+            let env = smoothstep(0.0, 0.35, life) * (1.0 - smoothstep(0.7, 1.0, life));
             let rel = tp - cpos;
-            let fall = exp(-dot(rel, rel) / (rad * rad));
-            // winds up then lets go; alternate twirls turn the other way
-            let turn = sin(life * 3.14159) * 3.2 * fall * select(1.0, -1.0, (k & 1) == 1);
+            let r = length(rel);
+            // differential rotation: up to ~1.5 turns at the core, a slight bend at the rim
+            let turn = sgn * env * (9.0 * exp(-r / (rad * 0.38)) + 0.8 * exp(-r * r / (rad * rad)))
+                + sgn * t * 0.6 * exp(-r / (rad * 0.5));
             let cs = cos(turn);
             let sn = sin(turn);
             tp = cpos + vec2<f32>(rel.x * cs - rel.y * sn, rel.x * sn + rel.y * cs);
+            // the spiral arms, winding inward, turning with the vortex
+            let reach = exp(-r * r / (rad * rad * 1.3)) * env;
+            let th = atan2(rel.y, rel.x);
+            let spiral = th * sgn - log(max(r, 2.0) / rad) * 4.2 - t * 1.1 * sgn;
+            let a = pow(0.5 + 0.5 * cos(spiral), 2.5) * smoothstep(rad * 0.04, rad * 0.25, r);
+            arms = max(arms, a * reach);
+            swirl = max(swirl, reach);
         }
         let c0 = vec2<f32>(tp.x / sz.x * aspect, tp.y / sz.y) * 3.2;
         let stir = 0.22 + 0.10 * beat + 0.06 * g;
@@ -145,17 +162,21 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let across_w = dot(cq, vec2<f32>(-dir.y, dir.x));
         let stretched = vec2<f32>(along_w / (1.0 + 2.5 * gust), across_w);
         let lobes = mix(fbm(cq * 2.3 + vec2<f32>(3.1, 7.7)), fbm(stretched * 2.3 + vec2<f32>(3.1, 7.7) - dir * t * 0.3), clamp(gust, 0.0, 1.0));
-        let cloud = smoothstep(0.30, 0.75, near * 0.85 + (lobes - 0.5) * 0.55 + (big - 0.5) * 0.4);
+        // a twirl lifts mist off the edge into its spiral: streaks where the arms are, clear gaps
+        let edge_cloud = near * 0.85 + (lobes - 0.5) * 0.55 + (big - 0.5) * 0.4;
+        let twirl_cloud = arms * (0.85 + 0.6 * (lobes - 0.5)) + swirl * 0.15;
+        let cloud = smoothstep(0.30, 0.75, mix(edge_cloud, max(edge_cloud * 0.6, twirl_cloud), swirl));
         // light from the upper left: brighter where the density rises towards the light
         let ld = vec2<f32>(-0.06, -0.06);
         let lit = clamp(0.62 + (fbm(cq + ld) - big) * 3.0 + (fbm(cq * 2.3 + vec2<f32>(3.1, 7.7) + ld * 2.3) - lobes) * 1.8, 0.0, 1.0);
         let lavender = vec3<f32>(0.76, 0.72, 0.88);
         let white = vec3<f32>(0.985, 0.98, 1.0);
-        let col = mix(mix(lavender, white, lit), vec3<f32>(0.70, 0.62, 0.92), 0.25 * g + 0.15 * beat);
+        // the spiral's streaks catch the light; its gaps stay in shade
+        let col = mix(mix(lavender, white, clamp(lit + 0.5 * arms - 0.2 * swirl, 0.0, 1.0)), vec3<f32>(0.70, 0.62, 0.92), 0.25 * g + 0.15 * beat);
         // a faint lavender bloom right at the edge, breathing with the sound
         let bloom = exp(-dpt / (band * 0.35)) * (0.03 + 0.18 * g + 0.08 * beat);
         // light and see-through, like the reference: pale clouds over the screen, never a wall
-        let alpha = clamp(cloud * cloud * (0.30 + 0.18 * d) * u.a.z + bloom, 0.0, 0.55);
+        let alpha = clamp(cloud * cloud * (0.30 + 0.18 * d + 0.12 * arms) * u.a.z + bloom, 0.0, 0.6);
         return vec4<f32>(col * alpha, alpha);
     }
     // a small veil (behind panels and the line): the stills, feathered to its clip edge
