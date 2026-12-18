@@ -233,3 +233,23 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - screen tasks, voice, watch, MIDI.
   - A line goes to the chat model only when none of these match. A change counts only if the producer actually understands it.
 - **Listening is on by default** (the default input; `--input loopback:default` for what the PC plays; `--no-listen` to turn it off), since the orb, tuner and jam all need it.
+
+## Sky chart (`src/sky.rs`, `sky_chart`)
+
+- **What it covers:** the Sun, Moon, Mercury through Neptune, and Pluto, plus the galactic centre. It uses the clock alone (no location) and takes microseconds a call.
+- **Math:**
+  - Planets: JPL mean Keplerian elements (Standish, Table 1, 1800-2050) with linear rates; Kepler's equation solved with 5 Newton steps.
+  - Moon: the Astronomical Almanac's low-precision series.
+  - General precession is added so longitudes are of date (the Sun is 270° at the December solstice).
+- **Tested against known events, within 0.5° unless noted:**
+  - the 2026 solstice;
+  - the 2020 Jupiter–Saturn great conjunction;
+  - the 2019 Mercury and 2012 Venus transits;
+  - the Mars 2020, Saturn 2023 and Neptune 2023 oppositions (within 2°);
+  - the 2024-04-08 new moon and the 2025-03-14 full moon.
+- **`sky_chart` (MCP tool):**
+  - returns a one-line-per-body table: longitude, sign, latitude, angle from the Sun and from the galactic centre, distance, heliocentric longitude;
+  - then the Moon's phase, the galactic centre's hour angle, and close pairs;
+  - optional `date` = "YYYY-MM-DD[ HH:MM]" UTC;
+  - its description carries the hand-steppable method (`sky::METHOD`), so a small local model can check a number.
+- **On screen:** the chronosphere ring around the orb shows every body as a tiny dim glow at its true longitude from the galactic-centre marker, nudged in or out by its latitude. The Moon carries a soft shade for its phase. Hovering the orb shows the Moon's lit percentage and the closest planet pair.
