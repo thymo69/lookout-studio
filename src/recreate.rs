@@ -371,6 +371,11 @@ pub fn intent(q: &str) -> Option<(Source, Option<Style>)> {
 /// Listen and rebuild, telling `say` how it's going. Stops Live's playback first, so a
 /// recording hears the song and not Live.
 pub fn run(src: Source, style: Option<Style>, say: &dyn Fn(String)) -> anyhow::Result<String> {
+    // Live has to be there before we spend a minute listening
+    match Daw::connect().and_then(|d| d.query("/live/application/get/version", &[]).map(|_| ())) {
+        Ok(()) => {}
+        Err(e) => anyhow::bail!("open Ableton Live first (with the AbletonOSC control surface on), then try again ({e})"),
+    }
     let clip = match &src {
         Source::Playing(secs) => {
             if let Ok(d) = Daw::connect() {
