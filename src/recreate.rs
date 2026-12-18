@@ -975,6 +975,16 @@ mod tests {
         }
     }
 
+    /// Record what the PC plays for RECORD_SECS (default 4) into LOOKOUT_RECORD_SAVE, e.g. to
+    /// check a mix move by ear or by numbers.
+    #[test]
+    #[ignore]
+    fn record_what_plays() {
+        let secs = std::env::var("RECORD_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(4.0);
+        let clip = record("default", secs).unwrap();
+        assert!(clip.samples.len() > 0);
+    }
+
     #[test]
     #[ignore]
     fn listen_to_a_file() {

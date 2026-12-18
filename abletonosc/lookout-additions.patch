@@ -1,8 +1,8 @@
 diff --git a/abletonosc/view.py b/abletonosc/view.py
-index 76aefec..6c854ae 100644
+index 76aefec..380dba8 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -48,3 +48,268 @@ class ViewHandler(AbletonOSCHandler):
+@@ -48,3 +48,272 @@ class ViewHandler(AbletonOSCHandler):
          self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
          self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
          self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
@@ -149,6 +149,8 @@ index 76aefec..6c854ae 100644
 +            t = str(text).strip().lower()
 +            if t.startswith("inf"):
 +                return 1e9
++            if t.startswith("-inf"):
++                return -1e9
 +            m = re.search(r"-?\d+(?:\.\d+)?", t)
 +            if not m:
 +                return None
@@ -186,7 +188,7 @@ index 76aefec..6c854ae 100644
 +        # /live/device/sidechain (track, device, source_track, threshold_db, ratio, attack_ms,
 +        # release_ms, sc_lowpass_hz, name) -> (track, device, routing, channel, settings...)
 +        # Keys Live's Compressor from another track: its sidechain input is set to the source
-+        # track (a drum rack's kick chain when there is one, else after its effects), S/C on, and
++        # track after its effects, S/C on, and
 +        # the sidechain EQ as a low-pass so only the kick's thump does the ducking. Then the
 +        # threshold, ratio, attack and release, in dB, x:1 and ms. source_track -1 = sidechain off.
 +        def device_sidechain(params: Optional[Tuple] = ()):
@@ -211,10 +213,12 @@ index 76aefec..6c854ae 100644
 +                raise ValueError("no sidechain source named %s (have %s)" % (src_name, ", ".join(str(t.display_name) for t in types)))
 +            device.input_routing_type = pick
 +            chans = list(device.available_input_routing_channels)
++            # the whole drums track after its effects: a kit can hold several kick chains and
++            # which one the beat plays isn't known here; the low-passed sidechain keeps the kick
 +            chan = None
-+            for want in ("kick", "bd", "post fx", "post mixer"):
++            for want in ("post fx", "pre fx", "post mixer"):
 +                for c in chans:
-+                    if want in str(c.display_name).lower():
++                    if str(c.display_name).lower() == want:
 +                        chan = c
 +                        break
 +                if chan is not None:

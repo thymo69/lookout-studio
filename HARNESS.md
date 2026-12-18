@@ -270,7 +270,7 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 
 ## Sidechain compression
 
-- The producer ducks parts under the kick with Live's Compressor, keyed from the Lookout drums track (its kick chain if the rack exposes one, else post-FX), sidechain EQ low-passed at 120 Hz so the kick's thump does the ducking. The compressor is renamed "Lookout Sidechain" and kept last in the chain; it is the producer's to replace, yours are left alone.
+- The producer ducks parts under the kick with Live's Compressor, keyed from the Lookout drums track after its effects, sidechain EQ low-passed at 120 Hz so the kick's thump does the ducking (a kit can hold several kick pads, and keying from one the beat doesn't play does nothing). Measured on a soloed dark techno bass: 4.9 dB of swing per beat with it on, 1.4 dB with it off. The compressor is renamed "Lookout Sidechain" and kept last in the chain; it is the producer's to replace, yours are left alone.
 - Per style (`producer::duck`):
   - house and dark techno pump bass and pads on purpose (release about half a beat, pads slower);
   - trap and witch house duck the 808/bass deep and fast; witch house pads wobble slowly;

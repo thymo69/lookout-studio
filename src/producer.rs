@@ -1076,8 +1076,8 @@ pub const PUMP_OFF: i8 = -9;
 /// The producer's sidechain compressor is renamed to this, so it knows its own from yours.
 pub const SIDECHAIN: &str = "Lookout Sidechain";
 
-/// How a part ducks under the kick: Live's Compressor keyed from the drums track, its sidechain
-/// EQ a low-pass so only the kick's thump triggers it.
+/// How a part ducks under the kick: Live's Compressor keyed from the drums track after its
+/// effects, its sidechain EQ a low-pass so only the kick's thump triggers it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Duck {
     pub threshold_db: f32,
@@ -1170,8 +1170,8 @@ pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32
             ],
         )
         .ok()?;
-    let from = r.get(3).and_then(|a| a.as_str()).unwrap_or("kick").to_string();
-    Some(format!("ducks under the kick ({}, {:.1}:1 at {:.0} dB, release {:.0} ms)", if from.is_empty() { "drums".into() } else { from }, duck.ratio, duck.threshold_db, release_ms))
+    let _ = r;
+    Some(format!("ducks under the kick ({:.1}:1 at {:.0} dB, release {:.0} ms)", duck.ratio, duck.threshold_db, release_ms))
 }
 
 impl Session {
