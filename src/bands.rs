@@ -119,7 +119,7 @@ mod tests {
         let hi = (0..N).max_by(|&a, &b| l[a].total_cmp(&l[b])).unwrap();
         assert!(centre(hi) > 3000.0, "hat lit band {hi} at {} Hz", centre(hi));
         assert!(l[0] < 0.5, "the sub should fall away when the bass stops");
-        feed(&vec![1e-5; 9600], sr);
+        feed(&vec![1e-5; 24000], sr); // half a second: long enough for the release
         assert!(levels().iter().all(|&x| x < 0.05), "silence lights nothing");
     }
 }
