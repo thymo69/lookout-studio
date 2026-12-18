@@ -189,50 +189,9 @@ const PANEL_W: f32 = 700.0;
 const PANEL_H: f32 = 300.0;
 
 /// The input line's size in physical pixels, and its window title (used to find it).
-const LINE_W: f32 = 1460.0;
-const LINE_H: f32 = 130.0;
-/// Night ink for the brushstrokes the words sit on.
-const INK: Color32 = Color32::from_rgb(19, 15, 29);
+const LINE_W: f32 = 940.0;
+const LINE_H: f32 = 88.0;
 
-/// A colour between the ink and `c` (this window shows no partial alpha, so fade by mixing).
-fn over_key(c: Color32, k: f32) -> Color32 {
-    let k = k.clamp(0.0, 1.0);
-    let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8;
-    Color32::from_rgb(m(INK.r(), c.r()), m(INK.g(), c.g()), m(INK.b(), c.b()))
-}
-
-/// A dry, tapered ink brushstroke from `a` to `b`, `h` tall: the words peek out of these.
-/// Every blot is also recorded in `blots`, which becomes the window's shape.
-fn brush(p: &egui::Painter, a: Pos2, b: Pos2, h: f32, seed: f32, blots: &mut Vec<(Pos2, f32)>) {
-    let len = (b.x - a.x).max(1.0);
-    let n = (len / 2.5) as usize + 2;
-    let mut dab = |c: Pos2, r: f32| {
-        p.circle_filled(c, r, INK);
-        blots.push((c, r));
-    };
-    for i in 0..n {
-        let f = i as f32 / (n - 1) as f32;
-        let x = a.x + f * len;
-        // swell in the middle, a ragged taper at both ends
-        let taper = (f / 0.08).min(1.0).min(((1.0 - f) / 0.14).min(1.0)).powf(0.7);
-        let r = h * 0.5 * taper * (0.84 + 0.12 * (x * 0.071 + seed).sin() + 0.07 * (x * 0.29 + seed * 3.1).sin());
-        let y = a.y + (x * 0.013 + seed).sin() * h * 0.08;
-        if r > 0.8 {
-            dab(Pos2::new(x, y), r);
-        }
-    }
-    // dry-brush hairs trailing off the tail
-    for k in 0..4 {
-        let yy = a.y + (k as f32 - 1.5) * h * 0.18;
-        let x0 = b.x - len * 0.12;
-        let x1 = b.x + 10.0 + 14.0 * ((seed * 7.0 + k as f32).sin() * 0.5 + 0.5);
-        let m = ((x1 - x0) / 2.0) as usize;
-        for j in 0..=m {
-            let f = j as f32 / m.max(1) as f32;
-            dab(Pos2::new(x0 + f * (x1 - x0), yy + f * (k as f32 - 1.5) * 1.5), 1.1 * (1.0 - 0.5 * f));
-        }
-    }
-}
 /// Console colours: navy text, warm orange accents.
 const NAVY: Color32 = Color32::from_rgb(238, 234, 248);
 const EMBER: Color32 = Color32::from_rgb(200, 176, 255);
@@ -247,11 +206,9 @@ const HINTS: [&str; 6] = [
     "jam with me",
 ];
 
-/// Cut the line's window to exactly these ink blots (circles in points). Windows composites this
-/// little window without its alpha, so instead of painting transparency we give it a shape:
-/// outside the ink there is no window at all (and clicks reach whatever is underneath).
-fn shape_window(title: &str, blots: &[(Pos2, f32)], ppp: f32) -> bool {
-    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateEllipticRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
+/// Cut a window of ours to nothing: it still takes the keyboard, but never shows or catches clicks.
+fn empty_window(title: &str) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
     use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -259,15 +216,8 @@ fn shape_window(title: &str, blots: &[(Pos2, f32)], ppp: f32) -> bool {
         if hw.is_null() {
             return false;
         }
-        let rgn = CreateRectRgn(0, 0, 0, 0);
-        for (c, r) in blots {
-            let (x, y, rr) = (c.x * ppp, c.y * ppp, (r * ppp).max(1.0));
-            let e = CreateEllipticRgn((x - rr).round() as i32, (y - rr).round() as i32, (x + rr).round() as i32 + 1, (y + rr).round() as i32 + 1);
-            CombineRgn(rgn, rgn, e, RGN_OR);
-            DeleteObject(e);
-        }
-        // the window owns the region from here on
-        SetWindowRgn(hw, rgn, 1) != 0
+        // the system owns the region from here on
+        SetWindowRgn(hw, CreateRectRgn(0, 0, 0, 0), 1) != 0
     }
 }
 
@@ -949,7 +899,7 @@ fn caption(shared: &Shared, msg: String) {
     *shared.reading.lock().unwrap() = (crate::model::Reading { detections: Vec::new(), summary: msg }, std::time::Instant::now());
 }
 
-fn set_voice(shared: &Shared, v: crate::config::Voice) {
+pub fn set_voice(shared: &Shared, v: crate::config::Voice) {
     *shared.voice.lock().unwrap() = v;
     caption(shared, format!("voice: {}", v.name()));
 }
@@ -1101,6 +1051,7 @@ impl Overlay {
         self.pill_rect = Rect::NOTHING;
         self.drop_rect = Rect::NOTHING;
         if !want {
+            *crate::cozy::LINE_AREA.lock().unwrap() = None;
             self.line_hidden = false;
             self.line_shaped = false;
             self.line_sig = 0;
@@ -1125,14 +1076,14 @@ impl Overlay {
             .with_inner_size(egui::vec2(w, h));
         let shared = self.shared.clone();
         self.line_rect = Rect::from_min_size(pos, egui::vec2(w, h));
-        let jam_on = crate::jam::JAM_ON.load(Ordering::Relaxed);
+        *crate::cozy::LINE_AREA.lock().unwrap() = Some([(pos.x * ppp) as i32, (pos.y * ppp) as i32, ((pos.x + w) * ppp) as i32, ((pos.y + h) * ppp) as i32]);
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
             let vctx = ui.ctx().clone();
             // (developers can see it in captures with LOOKOUT_SHOW_LINE=1; never the default)
             if !self.line_hidden && std::env::var_os("LOOKOUT_SHOW_LINE").is_none() {
                 self.line_hidden = hide_from_capture(LINE_TITLE);
             }
-            if self.hover_open && !self.hover_focused && vctx.input(|i| i.pointer.hover_pos().is_some()) {
+            if self.hover_open && !self.hover_focused && self.line_rect.contains(self.cursor) {
                 self.focus_req = true;
                 self.hover_focused = true;
             }
@@ -1142,41 +1093,18 @@ impl Overlay {
             if vctx.input(|i| i.viewport().close_requested()) {
                 shared.ask_open.store(false, Ordering::Relaxed);
             }
-            let full = ui.max_rect();
-            let p = ui.painter().clone();
-            // the window is cut to the ink strokes below, so only they exist: no bar, no frame
-            p.rect_filled(full.expand(4.0), CornerRadius::ZERO, INK);
-            let mut blots: Vec<(Pos2, f32)> = Vec::new();
-            // peeking out of the brush: the words stay dim until you come close or type
-            let near = vctx.input(|i| i.pointer.hover_pos().is_some()) || !self.input.is_empty();
-            let reveal = vctx.animate_bool_with_time(egui::Id::new("line-reveal"), near, 0.8);
-            let lit = 0.45 + 0.55 * reveal;
-            let mid = full.center().y;
-            let navy = Color32::from_rgb(236, 232, 248);
-            // the input: a long stroke of night with the words written on it
-            let in_x0 = full.min.x + 64.0;
-            let in_x1 = full.min.x + full.width() * 0.47;
-            let in_y = mid - 10.0;
-            brush(&p, Pos2::new(in_x0 - 52.0, in_y), Pos2::new(in_x1, in_y), 44.0, 1.3, &mut blots);
-            // a two-armed swirl, the line's eye
-            let sc = Pos2::new(in_x0 - 28.0, in_y);
-            for (arm, c) in [(0.0, Color32::from_rgb(92, 120, 232)), (std::f32::consts::PI, Color32::from_rgb(150, 110, 240))] {
-                let pts: Vec<Pos2> = (0..40)
-                    .map(|i| {
-                        let f = i as f32 / 39.0;
-                        let a = arm + f * 1.3 * std::f32::consts::TAU + t * 1.6;
-                        sc + Vec2::new(a.cos(), a.sin()) * (1.5 + f * 13.0)
-                    })
-                    .collect();
-                p.add(egui::Shape::line(pts, Stroke::new(2.2, over_key(c, lit))));
+            // this window only takes the keys: it is cut to nothing, so it never shows (Windows
+            // won't blend a second window here). The overlay draws the mist and the words.
+            if !self.line_shaped {
+                self.line_shaped = empty_window(LINE_TITLE);
             }
+            let full = ui.max_rect();
+            let in_rect = Rect::from_center_size(full.center(), egui::vec2(full.width() * 0.86, 30.0));
             let te = egui::TextEdit::singleline(&mut self.input)
-                .hint_text(egui::RichText::new(HINTS[((t / 4.0) as usize) % HINTS.len()]).size(18.0).color(over_key(Color32::from_rgb(150, 138, 186), lit)))
-                .font(FontId::proportional(18.0))
-                .text_color(navy)
-                .desired_width(in_x1 - in_x0 - 24.0)
+                .font(FontId::proportional(20.0))
+                .text_color(Color32::TRANSPARENT)
+                .desired_width(in_rect.width())
                 .frame(egui::Frame::NONE);
-            let in_rect = Rect::from_min_max(Pos2::new(in_x0, in_y - 14.0), Pos2::new(in_x1 - 24.0, in_y + 14.0));
             let resp = ui.put(in_rect, te);
             if self.focus_req {
                 resp.request_focus();
@@ -1231,99 +1159,68 @@ impl Overlay {
                     i => start_studio(&shared, i),
                 }
             }
-            // the options: loose words scattered on their own small strokes, no buttons
-            let words: [(&str, bool, &str); 5] = [
-                ("recreate", false, "play a song, then click: Lookout listens for 45 s and rebuilds it in Ableton"),
-                ("jam", jam_on, "Lookout plays a bass line along with you, on your tempo and chords (MIDI channel 3)"),
-                ("help", false, "what you can ask for"),
-                ("stop", false, "stop Ableton and whatever Lookout is doing"),
-                ("×", false, "close (Esc)"),
-            ];
-            let sizes = [17.0, 16.0, 14.0, 14.5, 19.0];
-            let rise = [6.0, -9.0, 8.0, -4.0, 9.0];
-            let x_start = in_x1 + 30.0;
-            let avail = full.max.x - 26.0 - x_start;
-            let lay = |scale: f32| -> Vec<std::sync::Arc<egui::Galley>> {
-                words.iter().zip(sizes).map(|((w, _, _), sz)| vctx.fonts_mut(|f| f.layout_no_wrap(w.to_string(), FontId::proportional(sz * scale), Color32::WHITE))).collect()
-            };
-            let mut gal = lay(1.0);
-            let total: f32 = gal.iter().map(|g| g.size().x).sum();
-            if total > avail * 0.8 {
-                gal = lay(avail * 0.8 / total);
-            }
-            let total: f32 = gal.iter().map(|g| g.size().x).sum();
-            let gap = ((avail - total * 1.1) / (words.len() - 1) as f32).clamp(6.0, 40.0);
-            let mut x = x_start;
-            let mut tip: Option<&str> = None;
-            let mut clicked: Option<usize> = None;
-            // all the strokes first, so no stroke covers the word before it
-            let mut spots = Vec::new();
-            for (i, g) in gal.iter().enumerate() {
-                let sz = g.size();
-                let y0 = mid - sz.y / 2.0 + rise[i];
-                // the tail tapers, so the stroke runs on past the word
-                brush(&p, Pos2::new(x - 14.0, y0 + sz.y * 0.55), Pos2::new(x + sz.x * 1.22 + 22.0, y0 + sz.y * 0.55), sz.y * 1.8, i as f32 * 2.3, &mut blots);
-                spots.push((x, y0));
-                x += sz.x + gap;
-            }
-            for (i, ((_, on, why), g)) in words.iter().zip(gal.iter()).enumerate() {
-                let sz = g.size();
-                let (x, y0) = spots[i];
-                // the word drifts a little on its stroke
-                let y = y0 + (t * 0.5 + i as f32 * 1.7).sin() * 1.2;
-                let at = Pos2::new(x, y);
-                let hit = ui.interact(Rect::from_min_size(at, sz).expand(4.0), egui::Id::new(("line-word", i)), egui::Sense::click());
-                let base = if *on { Color32::from_rgb(208, 184, 255) } else { Color32::from_rgb(160, 152, 190) };
-                let c = if hit.hovered() { Color32::WHITE } else { over_key(base, lit) };
-                if *on {
-                    // a lit word has a small ember beside it
-                    p.circle_filled(Pos2::new(x - 4.0, y + sz.y * 0.55), 2.2, over_key(Color32::from_rgb(255, 196, 140), lit));
-                }
-                p.galley_with_override_text_color(at, g.clone(), c);
-                if hit.hovered() {
-                    tip = Some(why);
-                    let pts: Vec<Pos2> = (0..=24).map(|k| {
-                        let f = k as f32 / 24.0;
-                        Pos2::new(x + f * sz.x, y + sz.y + 1.0 + (f * 9.0 + t * 3.0).sin() * 1.2)
-                    }).collect();
-                    p.add(egui::Shape::line(pts, Stroke::new(1.0, Color32::from_rgb(200, 176, 255))));
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if hit.clicked() {
-                    clicked = Some(i);
-                }
-            }
-            match clicked {
-                Some(0) => {
-                    shared.ask_open.store(false, Ordering::Relaxed);
-                    start_studio(&shared, crate::studio::Intent::Recreate(crate::recreate::Source::Playing(45.0), None));
-                }
-                Some(1) => crate::jam::set_on(!jam_on),
-                Some(2) => caption(&shared, crate::studio::HELP.into()),
-                Some(3) => {
-                    shared.act_stop.store(true, Ordering::Relaxed);
-                    start_studio(&shared, crate::studio::Intent::Stop);
-                }
-                Some(4) => shared.ask_open.store(false, Ordering::Relaxed),
-                _ => {}
-            }
-            // what a word does, whispered underneath on its own thin stroke
-            if let Some(why) = tip {
-                let g = vctx.fonts_mut(|f| f.layout_no_wrap(why.to_string(), FontId::proportional(12.0), Color32::WHITE));
-                let at = Pos2::new(in_x0 + 8.0, full.max.y - g.size().y - 10.0);
-                brush(&p, Pos2::new(at.x - 12.0, at.y + g.size().y * 0.55), Pos2::new(at.x + g.size().x * 1.18 + 20.0, at.y + g.size().y * 0.55), g.size().y * 1.8, 4.4, &mut blots);
-                p.galley_with_override_text_color(at, g, Color32::from_rgb(190, 180, 214));
-            }
-            let sig = blots.iter().fold(blots.len() as u64, |h, (c, r)| {
-                h.wrapping_mul(31).wrapping_add((c.x * 2.0) as u64 ^ ((c.y * 2.0) as u64) << 20 ^ ((r * 4.0) as u64) << 40)
-            });
-            if sig != self.line_sig {
-                if shape_window(LINE_TITLE, &blots, vctx.pixels_per_point()) {
-                    self.line_sig = sig;
-                }
-            }
             vctx.request_repaint_after(Duration::from_millis(33));
         });
+    }
+
+    /// The input line as the overlay draws it: frosted mist in the background's own colour,
+    /// thickest in the middle and gone at the edges, and the words centred on it, each letter in
+    /// the inverse of what is behind it. The hint cycles while nothing is typed.
+    fn draw_line(&self, p: &egui::Painter, t: f32) {
+        let full = self.line_rect;
+        let behind = crate::cozy::BEHIND.lock().unwrap().clone();
+        let cols = if behind.1.is_empty() { vec![[24u8, 20, 34]; crate::cozy::LINE_COLS] } else { behind.1 };
+        let avg = {
+            let mut a = [0u32; 3];
+            for c in &cols {
+                for i in 0..3 {
+                    a[i] += c[i] as u32;
+                }
+            }
+            [0, 1, 2].map(|i| (a[i] / cols.len() as u32) as u8)
+        };
+        let mid = full.center();
+        for k in (1..=14).rev() {
+            let f = k as f32 / 14.0;
+            let r = Rect::from_center_size(mid, egui::vec2(full.width() * (0.30 + 0.66 * f), full.height() * (0.35 + 0.6 * f)));
+            p.rect_filled(r, CornerRadius::same((r.height() / 2.0).min(255.0) as u8), col(avg, 0.15 * (1.0 - f).powf(0.8) + 0.02));
+        }
+        for k in 0..5 {
+            let ph = t * 0.15 + k as f32 * 1.3;
+            let c = mid + Vec2::new(ph.sin() * full.width() * 0.28, (ph * 1.7).cos() * full.height() * 0.12);
+            for j in (1..=6).rev() {
+                let f = j as f32 / 6.0;
+                p.circle_filled(c, full.height() * 0.42 * f, col(mix(avg, [200, 190, 230], 0.2), 0.035 * (1.0 - f)));
+            }
+        }
+        let ppp = p.ctx().pixels_per_point();
+        let col_at = |x: f32| -> Color32 {
+            let [x0, _, x1, _] = behind.0;
+            let i = if x1 > x0 { (((x * ppp - x0 as f32) / (x1 - x0) as f32) * cols.len() as f32) as isize } else { 0 };
+            let c = crate::cozy::inverse_text(cols[i.clamp(0, cols.len() as isize - 1) as usize]);
+            Color32::from_rgb(c[0], c[1], c[2])
+        };
+        let font = FontId::proportional(20.0);
+        let (text, hint) = if self.input.is_empty() { (HINTS[((t / 4.0) as usize) % HINTS.len()].to_string(), true) } else { (self.input.clone(), false) };
+        let plain = p.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
+        let left = mid.x - plain.size().x / 2.0;
+        let top = mid.y - plain.size().y / 2.0;
+        let mut job = egui::text::LayoutJob::default();
+        let xs: Vec<f32> = plain.rows.first().map(|r| r.glyphs.iter().map(|g| g.pos.x + g.advance_width / 2.0).collect()).unwrap_or_default();
+        for (i, ch) in text.chars().enumerate() {
+            let c = col_at(left + xs.get(i).copied().unwrap_or(0.0));
+            let c = if hint { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 140) } else { c };
+            job.append(&ch.to_string(), 0.0, egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() });
+        }
+        let g = p.layout_job(job);
+        p.galley(Pos2::new(left, top), g, Color32::WHITE);
+        // a soft caret at the end of what's typed
+        if !hint || (t * 1.6).sin() > 0.0 {
+            let x = if hint { mid.x - plain.size().x / 2.0 - 8.0 } else { left + plain.size().x + 3.0 };
+            if !hint {
+                p.line_segment([Pos2::new(x, top + 3.0), Pos2::new(x, top + plain.size().y - 3.0)], Stroke::new(1.2, col_at(x)));
+            }
+        }
     }
 
     /// Hovering the orb brings the line up; it goes again 1.5 s after the pointer leaves both, as
@@ -1464,8 +1361,7 @@ impl eframe::App for Overlay {
             // the line sits just under the orb's lowest reach, so it doesn't follow its drift
             self.panel_top = screen.min.y + 105.0 + ORB_R * 1.32 * 1.5 + 4.0;
             if self.line_rect.is_positive() {
-                let veil = painter.with_clip_rect(self.line_rect.expand(110.0));
-                draw_mist_layers(&veil, screen, t, &self.mist, torch, 0.9);
+                self.draw_line(&painter, t);
             }
             let f = self.font;
             if !reading.summary.is_empty() && fade > 0.0 {

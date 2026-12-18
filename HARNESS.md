@@ -260,3 +260,10 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - Search "Lookout" in Start to launch it, or right-click it there and choose Pin to taskbar.
   - If Lookout has run once, the script also tells Windows to keep its tray icon visible instead of under the ^.
   - Run it from a normal terminal: `powershell -ExecutionPolicy Bypass -File .\scripts\add-shortcut.ps1`.
+
+## The line, quieter
+
+- No option words on the line any more: the tray icon's right-click menu has them (Ask, Rebuild what's playing, Jam, Stop; Options: show the orb, listen, chord names, MIDI out, show the note, watch the screen, voice; What can I say?; Quit).
+- The line sits centred under the orb: a frosted mist in the background's own colour (thickest in the middle, gone at the edges, a few drifting wisps) with the words centred on it.
+- Each letter takes the inverse colour of what is behind it, pushed towards black or white so it always reads. `cozy.rs` samples 96 slices of the screen behind the line four times a second while it is open; the overlay is excluded from capture, so it sees the real background.
+- The line's own window only takes the keys: it is cut to an empty region (Windows won't blend a second transparent window), and the overlay draws the mist and the words. Moving the pointer onto the line after a hover-open gives it the keyboard.

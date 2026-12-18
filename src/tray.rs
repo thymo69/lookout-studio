@@ -19,6 +19,14 @@ const CMD_STOP: usize = 3;
 const CMD_SHOW: usize = 4;
 const CMD_HELP: usize = 5;
 const CMD_QUIT: usize = 9;
+const CMD_RECREATE: usize = 6;
+const CMD_LISTEN: usize = 10;
+const CMD_MIDI: usize = 11;
+const CMD_CHORDS: usize = 12;
+const CMD_WATCH: usize = 13;
+const CMD_TUNER: usize = 14;
+/// 100 + index into `Voice::ALL`
+const CMD_VOICE: usize = 100;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -79,10 +87,33 @@ unsafe fn menu(hwnd: HWND) {
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
         };
         item(CMD_LINE, "Ask Lookout…\tCtrl+Alt+K", false);
+        item(CMD_RECREATE, "Rebuild what's playing in Ableton", false);
         item(CMD_JAM, "Jam with me", crate::jam::JAM_ON.load(Ordering::Relaxed));
         item(CMD_STOP, "Stop", false);
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        item(CMD_SHOW, "Show the orb\tCtrl+Alt+L", sh.show.load(Ordering::Relaxed));
+        // the options, in their own menu
+        let opts = CreatePopupMenu();
+        let opt = |id: usize, text: &str, checked: bool| {
+            let t = wide(text);
+            AppendMenuW(opts, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, t.as_ptr());
+        };
+        opt(CMD_SHOW, "Show the orb\tCtrl+Alt+L", sh.show.load(Ordering::Relaxed));
+        opt(CMD_LISTEN, "Listen (orb, tuner, jam)", crate::live::LISTEN.load(Ordering::Relaxed));
+        opt(CMD_CHORDS, "Name the chords", crate::chords::CHORDS_ON.load(Ordering::Relaxed));
+        opt(CMD_MIDI, "Send notes and chords to MIDI", crate::live::MIDI_SEND.load(Ordering::Relaxed));
+        opt(CMD_TUNER, "Show the note for a while", false);
+        AppendMenuW(opts, MF_SEPARATOR, 0, std::ptr::null());
+        opt(CMD_WATCH, "Watch the screen (chat model)", !sh.paused.load(Ordering::Relaxed));
+        let voices = CreatePopupMenu();
+        let current = *sh.voice.lock().unwrap();
+        for (i, (name, v)) in crate::config::Voice::ALL.iter().enumerate() {
+            let t = wide(name);
+            AppendMenuW(voices, MF_STRING | if *v == current { MF_CHECKED } else { 0 }, CMD_VOICE + i, t.as_ptr());
+        }
+        let vt = wide("Voice");
+        AppendMenuW(opts, MF_POPUP, voices as usize, vt.as_ptr());
+        let ot = wide("Options");
+        AppendMenuW(m, MF_POPUP, opts as usize, ot.as_ptr());
         item(CMD_HELP, "What can I say?", false);
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         item(CMD_QUIT, "Quit Lookout\tCtrl+Alt+Q", false);
@@ -113,6 +144,26 @@ unsafe fn command(hwnd: HWND, cmd: usize) {
             CMD_SHOW => {
                 let v = sh.show.load(Ordering::Relaxed);
                 sh.show.store(!v, Ordering::Relaxed);
+            }
+            CMD_RECREATE => {
+                std::thread::spawn(|| {
+                    let sh = SHARED.get().unwrap();
+                    let say = |m: String| *sh.reading.lock().unwrap() = (crate::model::Reading { summary: m, ..Default::default() }, std::time::Instant::now());
+                    if let Some(r) = crate::studio::run(crate::studio::Intent::Recreate(crate::recreate::Source::Playing(45.0), None), &say) {
+                        say(r);
+                    }
+                });
+            }
+            CMD_LISTEN => crate::live::LISTEN.store(!crate::live::LISTEN.load(Ordering::Relaxed), Ordering::Relaxed),
+            CMD_CHORDS => crate::chords::CHORDS_ON.store(!crate::chords::CHORDS_ON.load(Ordering::Relaxed), Ordering::Relaxed),
+            CMD_MIDI => crate::live::MIDI_SEND.store(!crate::live::MIDI_SEND.load(Ordering::Relaxed), Ordering::Relaxed),
+            CMD_TUNER => crate::overlay::address_tuner(10.0),
+            CMD_WATCH => {
+                let v = sh.paused.load(Ordering::Relaxed);
+                sh.paused.store(!v, Ordering::Relaxed);
+            }
+            c if (CMD_VOICE..CMD_VOICE + crate::config::Voice::ALL.len()).contains(&c) => {
+                crate::overlay::set_voice(sh, crate::config::Voice::ALL[c - CMD_VOICE].1);
             }
             CMD_HELP => {
                 sh.show.store(true, Ordering::Relaxed);
