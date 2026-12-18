@@ -189,6 +189,13 @@ impl egui_wgpu::CallbackTrait for Cb {
 /// Paint the mist over `painter`'s clip area. `screen` is the whole screen in this window's
 /// coordinates (so a small window shows the same mist as the screen behind it); `edge` keeps
 /// the middle of the screen clear; `feather` (points) fades the veil out toward its clip edge.
+static GLOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How strongly the violet border glow answers the audio right now (0..1).
+pub fn set_glow(g: f32) {
+    GLOW.store(g.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
 pub fn paint(painter: &egui::Painter, screen: egui::Rect, t: f32, energy: f32, alpha: f32, edge: bool, feather: f32) {
     let ctx = painter.ctx();
     let rect = painter.clip_rect().intersect(ctx.content_rect());
@@ -208,7 +215,7 @@ pub fn paint(painter: &egui::Painter, screen: egui::Rect, t: f32, energy: f32, a
         w[0], w[1], w[2], w[3],
         t, energy, alpha, if edge { 1.0 } else { 0.0 },
         screen.width(), screen.height(), origin.x, origin.y,
-        ctx.pixels_per_point(), feather, 0.0, 0.0,
+        ctx.pixels_per_point(), feather, f32::from_bits(GLOW.load(Ordering::Relaxed)), 0.0,
         rect.min.x, rect.min.y, rect.max.x, rect.max.y,
     ];
     let slot = SLOT.fetch_add(1, Ordering::Relaxed) % SLOTS;

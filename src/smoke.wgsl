@@ -6,7 +6,7 @@ struct U {
     w: vec4<f32>,    // weight of each still
     a: vec4<f32>,    // time, energy, alpha, edge mask on (1) / off (0)
     b: vec4<f32>,    // screen size (points), this window's origin on the screen (points)
-    c: vec4<f32>,    // pixels per point, feather (points; 0 = none), -, -
+    c: vec4<f32>,    // pixels per point, feather (points; 0 = none), audio glow 0..1, -
     r: vec4<f32>,    // veil rect in this window (points): min x, min y, max x, max y
 };
 @group(0) @binding(0) var<uniform> u: U;
@@ -75,11 +75,22 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let breath = (0.55 + 0.6 * fbm(q * 1.3 + vec2<f32>(warp * 1.8, t * 0.02)))
         * (0.78 + 0.22 * sin(t * 6.2832 / (7.0 - 2.5 * energy)));
     d = clamp(d * breath, 0.0, 1.0);
-    // alpha shaped up (partial alpha reads weak on this window); the centre stays clear
+    // alpha shaped up (partial alpha reads weak on this window). Over the whole screen the fog
+    // lives on the border: a band about a sixth of the screen deep whose inner edge wanders with
+    // the noise, so it reads as fog creeping in, not a frame; the middle stays almost clear.
     var m = 1.0;
+    var glow = 0.0;
     if (u.a.w > 0.5) {
-        let e2 = max(abs(uv0.x - 0.5), abs(uv0.y - 0.5)) * 2.0;
-        m = 0.22 + 0.78 * pow(clamp(e2, 0.0, 1.0), 2.2);
+        let sz = u.b.xy;
+        let dpt = min(min(pt.x, pt.y), min(sz.x - pt.x, sz.y - pt.y));
+        let band = min(sz.x, sz.y) * 0.17;
+        let wob = (fbm(q * 2.2 + vec2<f32>(t * 0.04, -t * 0.03)) - 0.5) * band * 1.1;
+        let e = 1.0 - smoothstep(band * 0.2, max(band + wob, band * 0.35), dpt);
+        m = 0.03 + 0.97 * pow(e, 1.3);
+        // the violet glow hugs the very edge and swells with the sound
+        let g = u.c.z;
+        let gw = band * (0.3 + 0.3 * g);
+        glow = exp(-dpt / gw) * (0.08 + 0.6 * g) * (0.88 + 0.12 * sin(t * 1.7 + warp * 3.0));
     }
     if (u.c.y > 0.0) {
         let lp = frag.xy / u.c.x;
@@ -87,6 +98,10 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         m = m * (1.0 - smoothstep(-u.c.y, 0.0, dd));
     }
     let alpha = clamp(pow(d, 0.75) * 1.35 * m * u.a.z, 0.0, 0.9);
-    let col = mix(vec3<f32>(0.52, 0.48, 0.66), vec3<f32>(0.9, 0.88, 0.97), d);
-    return vec4<f32>(col * alpha, alpha);
+    // fog near the glow picks up its colour
+    let tint = clamp(glow * 1.5, 0.0, 0.6);
+    let col = mix(mix(vec3<f32>(0.52, 0.48, 0.66), vec3<f32>(0.9, 0.88, 0.97), d), vec3<f32>(0.72, 0.55, 1.0), tint);
+    let gl = clamp(glow * u.a.z, 0.0, 0.7);
+    let violet = vec3<f32>(0.62, 0.40, 0.98);
+    return vec4<f32>(col * alpha + violet * gl, clamp(alpha + gl * 0.55, 0.0, 0.92));
 }

@@ -15,6 +15,10 @@ pub struct Overlay {
     pill_rect: Rect,
     passthrough: bool,
     act_hold: f32,
+    /// the border glow's audio level, smoothed (fast up, slow down)
+    glow: f32,
+    /// the loudest recent level (dBFS), falling slowly: the glow's auto-gain
+    glow_peak: f32,
     was_ask: bool,
     cursor: Pos2,
     drop_rect: Rect,
@@ -47,7 +51,7 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(shared: Arc<Shared>, font: f32) -> Self {
-        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, wash_rect: Rect::NOTHING, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
+        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, wash_rect: Rect::NOTHING, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
     }
 }
 
@@ -1372,6 +1376,30 @@ impl eframe::App for Overlay {
         // analog: every action by the assistant adds energy that bleeds away, so the glow and the
         // heartbeat speed track how busy it is, not just on/off
         let torch = torch_on.max(crate::control::activity().min(1.0));
+        // the violet border glow follows what Lookout hears, with an auto-gain: the loudest recent
+        // level is full glow and 30 dB below it is none, so a quiet loopback (after Windows'
+        // volume) moves it as much as a hot interface does
+        let db = {
+            let v = crate::live::view().lock().unwrap();
+            match v.level_at {
+                Some(at) if at.elapsed().as_secs_f32() < 0.4 => Some(20.0 * (v.level + 1e-7).log10()),
+                _ => None,
+            }
+        };
+        self.glow_peak = (self.glow_peak - dt * 2.0).max(-75.0);
+        let target = match db {
+            Some(db) if db > -90.0 => {
+                self.glow_peak = self.glow_peak.max(db);
+                ((db - (self.glow_peak - 30.0)) / 30.0).clamp(0.0, 1.0).powf(1.5)
+            }
+            _ => 0.0,
+        };
+        let k = if target > self.glow { 1.0 - (-dt * 18.0).exp() } else { 1.0 - (-dt * 2.5).exp() };
+        self.glow += (target - self.glow) * k;
+        crate::smoke::set_glow(self.glow);
+        if std::env::var("LOOKOUT_GLOW_DEBUG").is_ok() && (t * 2.0).fract() < dt * 2.0 {
+            eprintln!("glow {:.2} level {:?} dB peak {:.1}", self.glow, db, self.glow_peak);
+        }
         let mut screen = Rect::NOTHING;
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             screen = ui.max_rect();

@@ -145,3 +145,9 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - After the full listen, `daw_check` (parts=true, default) / `/check` (`/check quick` skips it) solos each part that has a clip in the playing scene for 4–6 s, and reports per part: % in key with the strongest out-of-key note and, under 70%, a sound to swap to ("swap the lead for dub siren"); its share of low end. Then who carries the low end (kick vs bass under 150 Hz), and chords reaching into the bass's range. Solo states are read first and put back. A part counts as silent when Live's own meter stays under 0.02 while it plays alone (the loopback recording is too quiet for an absolute threshold).
 - Only parts with a clip in the current scene are checked (a verse may have no lead), so the balance pass doesn't "fix" an absent part.
 - Checked in Live (jungle verse): drums/break/bass/chords soloed; bass 90% in F minor, chords 78%; kick 2.8× the bass under 150 Hz on laptop speakers.
+
+### Border fog and audio glow
+- Over the whole screen the fog lives on the border: a band about a sixth of the screen deep whose inner edge wanders with the noise; the middle stays almost clear (3%). Small veils behind panels are unchanged.
+- A soft violet glow hugs the screen edge and swells with what Lookout hears (`--input`, including `loopback:`), and tints the fog near it. Auto-gain: the loudest recent level is full glow and 30 dB below it none, so the quiet loopback signal (after Windows' volume) moves it as much as a hot interface. Fast up (≈55 ms), slow down (≈400 ms). Nothing heard = a faint resting glow. `LOOKOUT_GLOW_DEBUG=1` logs the level twice a second.
+- Note: WASAPI loopback delivers no audio at all while the output is silent, so the glow rests then.
+- Checked: with a 110 Hz pulse on the default output, the right edge's blue went from 58 (silent) to 105–126, pulsing, and back after.

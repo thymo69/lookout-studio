@@ -204,6 +204,8 @@ pub struct LiveView {
     pub hz: f32,
     pub cents: f32,
     pub level: f32,
+    /// when `level` was last measured (a stale level means not listening)
+    pub level_at: Option<Instant>,
     pub key: Option<String>,
     pub input: String,
     pub midi_out: String,
@@ -370,6 +372,7 @@ pub fn start(input: Option<String>, midi: Option<String>, gate: f32) -> anyhow::
             }
             let mut v = view().lock().unwrap();
             v.level = level;
+            v.level_at = Some(Instant::now());
             v.note = tracker.current();
             if let Some((hz, _)) = pitch.filter(|_| tracker.current().is_some()) {
                 v.hz = hz;
