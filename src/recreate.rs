@@ -313,6 +313,94 @@ pub fn guess_style_heard(bpm: f32, minor: bool, four: bool) -> Style {
     }
 }
 
+/// Where a plain-words request wants to listen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// what the PC is playing, for this many seconds
+    Playing(f32),
+    File(String),
+}
+
+/// A plain-words request to listen to a track and rebuild it in Live: "listen to this track and
+/// make a jam in ableton", "recreate this song as industrial", "remake C:\music\song.mp3".
+/// Returns where to listen and the style asked for, if any.
+pub fn intent(q: &str) -> Option<(Source, Option<Style>)> {
+    let l = q.to_lowercase();
+    if l.starts_with('/') {
+        return None;
+    }
+    let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
+    let rebuild = has(&["recreate", "re-create", "remake", "rebuild", "copy this", "copy the"]);
+    let hear = has(&["listen", "hear "]) && has(&["track", "song", "this", "playing", "music", "tune"]);
+    let make = has(&["ableton", " live", "jam", "make", "build", "project", "session"]);
+    let jam_of = l.contains("jam") && has(&["ableton", "from this", "of this", "track", "song", "playing"]);
+    if !(rebuild || (hear && make) || jam_of) {
+        return None;
+    }
+    // a file path: from a drive letter to an audio extension (paths can have spaces)
+    let file = ["mp3", "wav", "flac", "ogg"].iter().find_map(|ext| {
+        let end = l.find(&format!(".{ext}"))? + ext.len() + 1;
+        let start = l[..end].rfind(":\\").or_else(|| l[..end].rfind(":/"))?.checked_sub(1)?;
+        Some(q[start..end].trim_matches('"').to_string())
+    });
+    // seconds: "for 90 seconds", "2 minutes", "60s"
+    let words: Vec<&str> = l.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
+    let mut secs = None;
+    for (i, w) in words.iter().enumerate() {
+        let (num, unit) = match w.find(|c: char| !c.is_ascii_digit() && c != '.') {
+            Some(k) if k > 0 => (&w[..k], &w[k..]),
+            None => (*w, words.get(i + 1).copied().unwrap_or("")),
+            _ => continue,
+        };
+        if let Ok(n) = num.parse::<f32>() {
+            if unit.starts_with("min") {
+                secs = Some(n * 60.0);
+            } else if unit.starts_with('s') {
+                secs = Some(n);
+            }
+        }
+    }
+    let style = words.iter().filter(|w| !w.contains('\\') && !w.contains('/')).find_map(|w| Style::parse(w.trim_matches(|c: char| !c.is_alphanumeric())));
+    let src = match file {
+        Some(f) => Source::File(f),
+        None => Source::Playing(secs.unwrap_or(45.0).clamp(10.0, 600.0)),
+    };
+    Some((src, style))
+}
+
+/// Listen and rebuild, telling `say` how it's going. Stops Live's playback first, so a
+/// recording hears the song and not Live.
+pub fn run(src: Source, style: Option<Style>, say: &dyn Fn(String)) -> anyhow::Result<String> {
+    let clip = match &src {
+        Source::Playing(secs) => {
+            if let Ok(d) = Daw::connect() {
+                let _ = d.send("/live/song/stop_all_clips", &[]);
+                let _ = d.send("/live/song/stop_playing", &[]);
+            }
+            let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
+            say(format!("listening to what's playing for {secs:.0} s: play the song now, from where you want it to start"));
+            record(&device, *secs)?
+        }
+        Source::File(f) => {
+            say(format!("reading {f}"));
+            noisenerd::audio::load_file(std::path::Path::new(f))?
+        }
+    };
+    if clip.samples.iter().fold(0f32, |m, v| m.max(v.abs())) < 1e-4 {
+        anyhow::bail!("heard only silence: is the song playing through the default output (Windows sound settings)?");
+    }
+    let stems = demucs_model().is_some() && std::env::var("LOOKOUT_NO_STEMS").is_err();
+    say(if stems {
+        format!("heard {:.0} s; picking out drums, bass and melody (about {:.0} s)", clip.duration(), clip.duration() * 0.6 + 5.0)
+    } else {
+        format!("heard {:.0} s; finding the beat, bass and melody", clip.duration())
+    });
+    let h = listen(&clip)?;
+    let st = style.unwrap_or_else(|| guess_for(&h));
+    say(format!("{:.0} BPM, {}: building it in Ableton with {} sounds", h.bpm, h.key_name, st.name()));
+    build(&h, st, true)
+}
+
 /// Two groups in some values (log scale, 2-means): (threshold, how far apart the group centres are).
 fn split(vals: &[f32]) -> (f32, f32) {
     // near-silent values would pull a group of their own: floor them at a twentieth of the median
@@ -710,6 +798,21 @@ mod tests {
         // the C bar (C and G heard, no E) gets its third
         assert!(parts[2].1.iter().any(|x| x.pitch % 12 == 4 && x.start == 4.0));
         assert!(parts[2].1.iter().any(|x| x.pitch == 61 && x.start == 1.0), "the stray C natural moves up to C#");
+    }
+
+    #[test]
+    fn plain_words_ask_for_a_recreation() {
+        let p = |q: &str| intent(q);
+        assert_eq!(p("listen to this track and make a jam in ableton"), Some((Source::Playing(45.0), None)));
+        assert_eq!(p("recreate this song as industrial"), Some((Source::Playing(45.0), Some(Style::Industrial))));
+        assert_eq!(p("listen to what's playing for 90 seconds and build it in live"), Some((Source::Playing(90.0), None)));
+        assert_eq!(p("make a jam from this song, 2 minutes, jungle"), Some((Source::Playing(120.0), Some(Style::Jungle))));
+        assert_eq!(p("remake C:\\Music\\My Song.mp3 as house"), Some((Source::File("C:\\Music\\My Song.mp3".into()), Some(Style::House))));
+        // not this feature
+        assert_eq!(p("what note is this"), None);
+        assert_eq!(p("make it darker"), None);
+        assert_eq!(p("listen"), None);
+        assert_eq!(p("/jam on"), None);
     }
 
     #[test]

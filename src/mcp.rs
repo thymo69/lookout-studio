@@ -243,29 +243,30 @@ fn call_tool(name: &str, a: &Value) -> Value {
             }
         }
         "daw_recreate" => {
-            let clip = if let Some(f) = a["file"].as_str().filter(|f| !f.is_empty()) {
-                match noisenerd::audio::load_file(std::path::Path::new(f)) {
-                    Ok(c) => c,
-                    Err(e) => return fail(format!("couldn't read {f}: {e}")),
-                }
+            let src = if let Some(f) = a["file"].as_str().filter(|f| !f.is_empty()) {
+                crate::recreate::Source::File(f.to_string())
             } else if let Some(secs) = a["record_seconds"].as_f64() {
-                match crate::recreate::record(a["device"].as_str().unwrap_or("default"), secs as f32) {
-                    Ok(c) => c,
-                    Err(e) => return fail(e.to_string()),
-                }
+                crate::recreate::Source::Playing(secs as f32)
             } else {
                 return fail("give file (an audio file) or record_seconds (how long to listen to what's playing)");
             };
-            let heard = match crate::recreate::listen(&clip) {
-                Ok(h) => h,
-                Err(e) => return fail(e.to_string()),
-            };
-            let style = a["style"].as_str().and_then(crate::producer::Style::parse).unwrap_or_else(|| crate::recreate::guess_for(&heard));
+            let style = a["style"].as_str().and_then(crate::producer::Style::parse);
             if a["dry_run"].as_bool().unwrap_or(false) {
-                return text(crate::recreate::describe(&heard, style));
+                let clip = match &src {
+                    crate::recreate::Source::File(f) => noisenerd::audio::load_file(std::path::Path::new(f)),
+                    crate::recreate::Source::Playing(secs) => crate::recreate::record(a["device"].as_str().unwrap_or("default"), *secs),
+                };
+                return match clip.and_then(|c| crate::recreate::listen(&c)) {
+                    Ok(h) => text(crate::recreate::describe(&h, style.unwrap_or_else(|| crate::recreate::guess_for(&h)))),
+                    Err(e) => fail(e.to_string()),
+                };
             }
-            match crate::recreate::build(&heard, style, a["play"].as_bool().unwrap_or(true)) {
-                Ok(r) => text(r),
+            if let Some(d) = a["device"].as_str() {
+                unsafe { std::env::set_var("LOOKOUT_DAW_OUT", d) };
+            }
+            let steps = std::sync::Mutex::new(Vec::new());
+            match crate::recreate::run(src, style, &|m| steps.lock().unwrap().push(m)) {
+                Ok(r) => text(format!("{}\n{r}", steps.into_inner().unwrap().join("\n"))),
                 Err(e) => fail(e.to_string()),
             }
         }

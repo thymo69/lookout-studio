@@ -204,3 +204,9 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - two-note hits with no third (power chords) get the in-key third;
   - a mostly single-note chord part gets each bar's chord held underneath.
 - Checked by listening back to the recreation itself. The live-recorded song first re-read as A minor (no thirds in the parts); after these fixes it re-reads as the original: 130 BPM, D major, G – C – D – A.
+- Plain words work: on the input line, "listen to this track and make a jam in ableton", "recreate this song as industrial" or "remake C:\music\song.mp3" start the recreation.
+  - A **recreate** option on the line listens for 45 s.
+  - Captions show each step: listening, picking out parts, building.
+  - Live's playback stops before it records, so it doesn't hear itself.
+  - Silence is reported with a hint to check the default output device.
+- Only one overlay runs at a time: a second copy exits, because two would fight over the hotkeys and Ableton's reply port.

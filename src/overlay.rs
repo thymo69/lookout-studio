@@ -818,6 +818,15 @@ pub fn caption_pub(shared: &Shared, msg: String) {
     caption(shared, msg);
 }
 
+/// Listen to a track and rebuild it in Live, on its own thread, with progress in the captions.
+fn start_recreate(shared: &std::sync::Arc<Shared>, src: crate::recreate::Source, style: Option<crate::producer::Style>) {
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let r = crate::recreate::run(src, style, &|m| caption(&sh, m));
+        caption(&sh, r.unwrap_or_else(|e| format!("recreate: {e}")));
+    });
+}
+
 fn caption(shared: &Shared, msg: String) {
     *shared.reading.lock().unwrap() = (crate::model::Reading { detections: Vec::new(), summary: msg }, std::time::Instant::now());
 }
@@ -1093,30 +1102,19 @@ impl Overlay {
                 } else if let Some(rest) = q.strip_prefix("/recreate") {
                     // listen to a track and rebuild it in Live: "/recreate C:\music\song.mp3 [industrial]",
                     // or "/recreate 60" = listen to what's playing for 60 s
-                    let rest = rest.trim().to_string();
-                    let sh = shared.clone();
-                    std::thread::spawn(move || {
-                        let words: Vec<&str> = rest.split_whitespace().collect();
-                        let style = words.last().and_then(|w| crate::producer::Style::parse(w));
-                        let what = if style.is_some() { words[..words.len() - 1].join(" ") } else { rest.clone() };
-                        let clip = match what.parse::<f32>() {
-                            Ok(secs) => {
-                                let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
-                                caption(&sh, format!("listening to what's playing for {secs:.0} s…"));
-                                crate::recreate::record(&device, secs)
-                            }
-                            Err(_) if !what.is_empty() => {
-                                caption(&sh, format!("listening to {what}…"));
-                                noisenerd::audio::load_file(std::path::Path::new(what.trim_matches('"')))
-                            }
-                            Err(_) => return caption(&sh, "/recreate FILE [style] or /recreate SECONDS (listens to what's playing)".into()),
-                        };
-                        let r = clip.and_then(|c| crate::recreate::listen(&c)).and_then(|h| {
-                            let st = style.unwrap_or_else(|| crate::recreate::guess_for(&h));
-                            crate::recreate::build(&h, st, true)
-                        });
-                        caption(&sh, r.unwrap_or_else(|e| format!("recreate: {e}")))
-                    });
+                    let words: Vec<String> = rest.split_whitespace().map(String::from).collect();
+                    let style = words.last().and_then(|w| crate::producer::Style::parse(w));
+                    let what = if style.is_some() { words[..words.len() - 1].join(" ") } else { words.join(" ") };
+                    let src = match what.parse::<f32>() {
+                        Ok(secs) => crate::recreate::Source::Playing(secs),
+                        Err(_) if !what.is_empty() => crate::recreate::Source::File(what.trim_matches('"').to_string()),
+                        Err(_) => crate::recreate::Source::Playing(45.0),
+                    };
+                    start_recreate(&shared, src, style);
+                } else if let Some((src, style)) = crate::recreate::intent(&q) {
+                    // plain words: "listen to this track and make a jam in ableton"
+                    caption(&shared, format!("you: {q}"));
+                    start_recreate(&shared, src, style);
                 } else if let Some(rest) = q.strip_prefix("/check") {
                     // the producer listens to its own mix and fixes the balance ("/check only" = report)
                     let only = rest.contains("only") || rest.contains("report");
@@ -1203,7 +1201,8 @@ impl Overlay {
                 }
             }
             // the options: loose words scattered on their own small strokes, no buttons
-            let words: [(&str, bool, &str); 9] = [
+            let words: [(&str, bool, &str); 10] = [
+                ("recreate", false, "listen to what's playing (45 s) and rebuild it in Ableton: start the song, then click"),
                 ("screen", watching, "watch the screen and describe it"),
                 ("act", acting_on, "act mode: Lookout does what you type; risky steps ask first"),
                 ("listen", listening, "live notes, tuner and key"),
@@ -1214,8 +1213,8 @@ impl Overlay {
                 ("stop", false, "stop what Lookout is doing"),
                 ("×", false, "close the line (Esc)"),
             ];
-            let sizes = [15.0, 13.5, 16.5, 14.0, 13.0, 16.0, 15.5, 13.5, 19.0];
-            let rise = [-13.0, 9.0, -5.0, 13.0, -11.0, 7.0, -6.0, -2.0, 10.0];
+            let sizes = [16.0, 15.0, 13.5, 16.5, 14.0, 13.0, 16.0, 15.5, 13.5, 19.0];
+            let rise = [6.0, -13.0, 9.0, -5.0, 13.0, -11.0, 7.0, -6.0, -2.0, 10.0];
             let x_start = in_x1 + 30.0;
             let avail = full.max.x - 26.0 - x_start;
             let lay = |scale: f32| -> Vec<std::sync::Arc<egui::Galley>> {
@@ -1269,19 +1268,24 @@ impl Overlay {
                 }
             }
             match clicked {
-                Some(0) => shared.paused.store(watching, Ordering::Relaxed),
-                Some(1) => shared.act_mode.store(!acting_on, Ordering::Relaxed),
-                Some(2) => crate::live::toggle_listen(),
-                Some(3) => crate::chords::CHORDS_ON.store(!chords_on, Ordering::Relaxed),
-                Some(4) => crate::live::MIDI_SEND.store(!crate::live::MIDI_SEND.load(Ordering::Relaxed), Ordering::Relaxed),
-                Some(5) => crate::jam::set_on(!jam_on),
-                Some(6) => {
+                Some(0) => {
+                    caption(&shared, "recreate: start the song now".into());
+                    start_recreate(&shared, crate::recreate::Source::Playing(45.0), None);
+                    shared.ask_open.store(false, Ordering::Relaxed);
+                }
+                Some(1) => shared.paused.store(watching, Ordering::Relaxed),
+                Some(2) => shared.act_mode.store(!acting_on, Ordering::Relaxed),
+                Some(3) => crate::live::toggle_listen(),
+                Some(4) => crate::chords::CHORDS_ON.store(!chords_on, Ordering::Relaxed),
+                Some(5) => crate::live::MIDI_SEND.store(!crate::live::MIDI_SEND.load(Ordering::Relaxed), Ordering::Relaxed),
+                Some(6) => crate::jam::set_on(!jam_on),
+                Some(7) => {
                     let all = crate::config::Voice::ALL;
                     let i = all.iter().position(|(_, v)| *v == current).unwrap_or(0);
                     set_voice(&shared, all[(i + 1) % all.len()].1);
                 }
-                Some(7) => shared.act_stop.store(true, Ordering::Relaxed),
-                Some(8) => shared.ask_open.store(false, Ordering::Relaxed),
+                Some(8) => shared.act_stop.store(true, Ordering::Relaxed),
+                Some(9) => shared.ask_open.store(false, Ordering::Relaxed),
                 _ => {}
             }
             // what a word does, whispered underneath on its own thin stroke

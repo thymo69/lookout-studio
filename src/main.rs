@@ -223,6 +223,18 @@ fn main() -> eframe::Result {
     } else {
         None
     };
+    // one overlay at a time: a second copy would fight over the hotkeys and Ableton's reply port
+    {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "Local\\LookoutStudioOverlay\0".encode_utf16().collect();
+        let m = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if !m.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            eprintln!("Lookout is already running (press Ctrl+Alt+K in it, or Ctrl+Alt+Q to quit it first)");
+            std::process::exit(0);
+        }
+        // the handle stays open for the life of the process
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Lookout")
