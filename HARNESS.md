@@ -221,7 +221,7 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - It floats at the top centre, drifting slowly.
   - It swells on every beat Lookout hears, more on the one, sending a ripple outward. With no beat it breathes slowly.
   - Its colour goes from violet to gold as the note comes in tune, and its bright core leans toward sharp or flat.
-  - The tuning scale is a gravitational lens. In tune, a round Einstein ring. Off pitch, the ring shears into a bright arc bulging towards the off side, thin lensed arcs and flare ghosts slide out along the axis, an anamorphic glare streaks through, and the body stretches into a teardrop: gold when sharp (right), a black well when flat (left).
+  - The cents live in a small galaxy around the orb: 18 dim, soft glows on two spiral arms, never as bright as the orb. They always answer the sound, swelling and brightening with the level and the beat, each with its own shimmer. The galaxy turns slowly through a 4D axis (the x-w and z-w planes, about 2 and 3 minutes a turn) and is projected down, so glows grow as they swing near and dim as they go. Off pitch, the arms lean towards the off side, and the glows there catch the light: small gold lens rings and glare when sharp (right), a soft pooled shade with a faint rim of bent light when flat (left).
 - **Tray icon** (by the clock; Windows may tuck it under ^ at first, drag it out to keep it visible): click it to open the line; right-click for Ask, Jam with me, Stop, Show the orb, What can I say?, Quit. The icon is drawn at start-up (a small violet orb, gold limb right, shadow left).
   - Hovering it (or asking "what note") shows the note, cents, chord, key and BPM.
   - Captions appear under it; the bottom-left status chip is gone.

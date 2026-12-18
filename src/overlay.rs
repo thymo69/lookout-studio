@@ -555,6 +555,11 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
     // colour: dusk violet → rose → gold as the note comes in tune
     let hue = mix(mix([128, 96, 220], [214, 96, 170], heard * (1.0 - tune)), [255, 198, 110], tune * heard);
     let r = ORB_R * (1.0 + 0.32 * pulse);
+    let level = match v.level_at {
+        Some(at) if at.elapsed().as_secs_f32() < 0.4 => ((20.0 * (v.level + 1e-7).log10() + 60.0) / 50.0).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    draw_galaxy(painter, c, ORB_R, t, cents / 50.0, heard, level, pulse);
     // halo: many faint discs, widest first
     for k in (1..=14).rev() {
         let f = k as f32 / 14.0;
@@ -568,8 +573,7 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         let a = i as f32 / n as f32 * std::f32::consts::TAU;
         let wob = 1.0 + 0.022 * (a * 3.0 + t * 1.3).sin() + 0.015 * (a * 5.0 - t * 0.9).sin() + 0.02 * busy * (a * 9.0 + t * 4.0).sin();
         // gravity: the body stretches towards the side it's off to (a teardrop when far off)
-        let pull = 1.0 + 0.22 * (cents / 50.0).abs() * heard * (a - if cents >= 0.0 { 0.0 } else { std::f32::consts::PI }).cos().max(0.0).powi(2);
-        rim.push(c + Vec2::new(a.cos(), a.sin()) * r * wob * pull);
+        rim.push(c + Vec2::new(a.cos(), a.sin()) * r * wob);
     }
     painter.add(egui::Shape::convex_polygon(rim.clone(), col(hue, 0.10 * presence), Stroke::NONE));
     // light filling the sphere from the middle, so the edge glows away instead of being drawn
@@ -584,15 +588,8 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         let f = k as f32 / 5.0;
         painter.circle_filled(hi, r * 0.28 * f, Color32::from_white_alpha((14.0 * (1.0 - f) * presence + 2.0) as u8));
     }
-    // the tuning scale: the orb as a gravitational lens. In tune, an Einstein ring sits perfectly
-    // round. Off pitch, the mass shifts: the ring shears into lensed arcs pulled to one side, an
-    // anamorphic glare streaks through, and flare ghosts slide out along the axis. Sharp glares
-    // gold; flat sinks into a black well.
-    if heard > 0.01 {
-        draw_lens(painter, c, r, t, cents / 50.0, heard * presence);
-    }
-    // the core: leans right when sharp, left when flat; brighter in tune
-    let core = c + Vec2::new(cents / 50.0 * r * 0.45, -r * 0.12);
+    // the core, brighter in tune (the cents live in the galaxy around it)
+    let core = c + Vec2::new(0.0, -r * 0.12);
     for k in (1..=8).rev() {
         let f = k as f32 / 8.0;
         painter.circle_filled(core, r * 0.55 * f, col(mix(hue, [255, 250, 240], 0.5 * (1.0 - f)), (0.10 + 0.25 * tune * heard) * (1.0 - f) * presence + 0.02));
@@ -640,69 +637,83 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
     area
 }
 
-/// The orb's tuning as a gravitational lens. `off` = -1 (a semitone flat, well, half) .. +1 sharp.
-fn draw_lens(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, alpha: f32) {
-    use std::f32::consts::{PI, TAU};
-    let e = off.abs().clamp(0.0, 1.0);
-    let dir = if off >= 0.0 { 0.0 } else { PI } + 0.25 * (t * 0.23).sin() * (t * 0.11).cos();
+/// A small galaxy around the orb: dim satellite orbs on two spiral arms, turning slowly (the
+/// inner ones faster). They always answer the sound: each swells and brightens with the level and
+/// the beat, with its own shimmer. They carry the cents: off pitch, the arms lean towards the off
+/// side, and the satellites there catch the light like small lenses: a gold ring and glare when
+/// sharp (right), a black well when flat (left). Never as bright as the main orb.
+pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, heard: f32, level: f32, pulse: f32) {
+    use std::f32::consts::PI;
+    let e = off.abs().clamp(0.0, 1.0) * heard;
+    let dir = if off >= 0.0 { 0.0 } else { PI };
     let d = Vec2::new(dir.cos(), dir.sin());
     let sharp = off >= 0.0;
-    let gold = [255, 196, 84];
-    let tint = |a: f32| if sharp || e < 0.08 { col(gold, a) } else { Color32::from_black_alpha((a * 255.0).min(255.0) as u8) };
-    // Einstein ring: round in tune; off pitch it gathers into a bright arc on the lens side and
-    // thins to nothing opposite, its radius bulging out towards the mass
-    let ring_r = r * 1.55;
-    let n = 120;
-    for i in 0..n {
-        let a0 = i as f32 / n as f32 * TAU;
-        let a1 = (i + 1) as f32 / n as f32 * TAU;
-        let rr = |a: f32| ring_r * (1.0 + 0.35 * e * (a - dir).cos() + 0.015 * (a * 6.0 + t * 2.0).sin());
-        let p0 = c + Vec2::new(a0.cos(), a0.sin()) * rr(a0);
-        let p1 = c + Vec2::new(a1.cos(), a1.sin()) * rr(a1);
-        let gather = ((a0 - dir).cos() * 0.5 + 0.5).powf(1.0 + 6.0 * e);
-        let k = (1.0 - e) * 0.35 + e * gather;
-        painter.line_segment([p0, p1], Stroke::new(1.0 + 2.5 * e * gather, tint(0.55 * k * alpha)));
-    }
-    // lensed arcs: thin tangential images of the light behind, stretched along the ring
-    for (j, rad) in [1.95f32, 2.35].iter().enumerate() {
-        if e < 0.05 {
-            break;
+    let per_arm = 9;
+    let mut arms: [Vec<Pos2>; 2] = [Vec::new(), Vec::new()];
+    for i in 0..per_arm * 2 {
+        let arm = i % 2;
+        let k = i / 2;
+        let frac = k as f32 / (per_arm - 1) as f32;
+        // a little fixed scatter per star, so the arms don't look drawn with a ruler
+        let h = ((i as f32 * 12.9898).sin() * 43758.547).fract().abs();
+        let ang = arm as f32 * PI + frac * 2.7 + (h - 0.5) * 0.25 + t * 0.10 / (1.0 + 2.0 * frac);
+        let rad = r * (2.1 + 3.4 * frac) * (1.0 + 0.04 * (t * 0.7 + i as f32).sin());
+        // each star is a point in four dimensions: the spiral in x-y, a little thickness in z and
+        // its own offset along w; the whole galaxy turns slowly in the x-w and z-w planes (one
+        // turn every ~2 and ~3 minutes), then is projected 4D → 3D → 2D, so stars swing through
+        // the hidden axis, growing as they come near and dimming as they go.
+        let (x, y) = (ang.cos() * rad, ang.sin() * rad);
+        let z = rad * 0.22 * (h * std::f32::consts::TAU).sin();
+        let w = rad * 0.45 * (h * std::f32::consts::TAU + frac * 3.0).cos();
+        let (a1, a2) = (t * std::f32::consts::TAU / 125.0, t * std::f32::consts::TAU / 190.0);
+        let (x, w) = (x * a1.cos() - w * a1.sin(), x * a1.sin() + w * a1.cos());
+        let (z, w) = (z * a2.cos() - w * a2.sin(), z * a2.sin() + w * a2.cos());
+        let s4 = 1.0 / (1.0 - w / (r * 16.0)).max(0.4);
+        let (x, y, z) = (x * s4, y * s4, z * s4);
+        // a tilted disc: y leans back into z
+        let (y, z) = (y * 0.62 - z * 0.78, y * 0.78 + z * 0.62);
+        let s3 = 1.0 / (1.0 - z / (r * 18.0)).max(0.4);
+        let depth = (s4 * s3).clamp(0.55, 1.6);
+        let mut p = c + Vec2::new(x, y) * s3;
+        // gravity: off pitch, the galaxy leans towards the off side
+        p += d * r * 0.5 * e * (1.0 - 0.4 * frac);
+        arms[arm].push(p);
+        let shimmer = 0.6 + 0.4 * (t * 2.3 + h * 9.0).sin();
+        let react = (0.15 + 0.85 * level) * shimmer + 0.45 * pulse;
+        let size = r * (0.10 + 0.08 * h) * (1.0 + 0.7 * react) * (1.0 - 0.3 * frac) * depth;
+        let side = ((p - c).normalized().dot(d)).max(0.0);
+        let lit = e * side;
+        let alpha = (0.10 + 0.32 * react).min(0.45) * (1.0 - 0.35 * frac) * depth.powf(1.5).min(1.1);
+        let base = mix([176, 150, 236], [220, 200, 255], h);
+        let hue = if sharp { mix(base, [255, 196, 84], lit) } else { mix(base, [40, 30, 60], lit) };
+        // a glow, not a point: many faint layers, widest first, so the light has no edge and
+        // only gathers towards the middle
+        for j in (1..=10).rev() {
+            let f = j as f32 / 10.0;
+            let hot = mix(hue, [255, 250, 255], 0.35 * (1.0 - f));
+            painter.circle_filled(p, size * 3.4 * f, col(hot, alpha * 0.34 * (1.0 - f).powf(1.4)));
         }
-        let span = 0.35 + 0.9 * e;
-        let off_a = if j == 0 { 0.0 } else { 0.18 * (t * 0.5).sin() };
-        let pts: Vec<Pos2> = (0..=24)
-            .map(|i| {
-                let a = dir + off_a - span / 2.0 + span * i as f32 / 24.0;
-                c + Vec2::new(a.cos(), a.sin()) * r * *rad * (1.0 + 0.2 * e)
-            })
-            .collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(1.4 - 0.4 * j as f32, tint(0.5 * e * alpha / (j as f32 + 1.0)))));
-    }
-    // anamorphic glare: a long streak through the core along the axis, longer the further off
-    let len = r * (1.2 + 5.0 * e);
-    for k in 0..6 {
-        let f = k as f32 / 6.0;
-        let w = 0.6 + 5.0 * (1.0 - f);
-        let a = (0.05 + 0.35 * e) * (1.0 - f).powi(2) * alpha;
-        let half = d * len * (0.25 + 0.75 * f);
-        painter.line_segment([c - half, c + half], Stroke::new(w, tint(a * 0.35)));
-    }
-    // flare ghosts: discs slipping out along the axis, spaced by how far off pitch
-    for (k, (at, size)) in [(1.4f32, 0.30f32), (2.3, 0.18), (3.1, 0.42), (-0.9, 0.14)].iter().enumerate() {
-        if e < 0.05 {
-            break;
+        if lit > 0.05 {
+            if sharp {
+                // a small lens: gold ring and a glare along the axis
+                painter.circle_stroke(p, size * (1.8 + 1.2 * lit), Stroke::new(0.8, col([255, 196, 84], 0.32 * lit)));
+                let g = d * size * (2.0 + 6.0 * lit);
+                painter.line_segment([p - g, p + g], Stroke::new(0.8, col([255, 210, 120], 0.22 * lit)));
+            } else {
+                // a shade, not a flat black: darkness pooling softly over the glow, deepest in
+                // the middle and fading out with no edge, with a faint rim of bent light
+                let shade = size * (1.2 + 1.2 * lit);
+                for j in (1..=12).rev() {
+                    let f = j as f32 / 12.0;
+                    painter.circle_filled(p, shade * 2.4 * f, Color32::from_black_alpha((34.0 * lit * (1.0 - f).powf(1.2)) as u8));
+                }
+                painter.circle_stroke(p, shade * 1.25, Stroke::new(0.7, col([214, 196, 255], 0.16 * lit)));
+            }
         }
-        let p = c + d * r * *at * (0.4 + 1.2 * e);
-        let rr = r * *size * (0.8 + 0.6 * e);
-        painter.circle_filled(p, rr, tint(0.10 * e * alpha));
-        painter.circle_stroke(p, rr, Stroke::new(0.8, tint(0.22 * e * alpha / (k as f32 * 0.4 + 1.0))));
     }
-    // flat: a black well drawn over the near side of the body, like light falling in
-    if !sharp && e > 0.05 {
-        for k in (1..=8).rev() {
-            let f = k as f32 / 8.0;
-            painter.circle_filled(c + d * r * 0.55 * e, r * (0.2 + 0.6 * e) * f, Color32::from_black_alpha((40.0 * e * alpha * (1.0 - f) + 6.0 * e) as u8));
-        }
+    // faint dust along each arm
+    for arm in arms {
+        painter.add(egui::Shape::line(arm, Stroke::new(1.0, col([170, 140, 230], 0.04 + 0.06 * level))));
     }
 }
 
