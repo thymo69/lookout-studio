@@ -213,7 +213,7 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 
 ## Artist's companion (slimmed interface)
 
-- **One line.** Ctrl+Alt+K opens the only bar.
+- **One line.** Ctrl+Alt+K opens the only bar, and so does hovering the orb: it closes again 1.5 s after the pointer leaves the orb and the line, unless something is typed. A hover-opened line takes the keyboard only when the pointer moves onto it, so it never pulls focus from Ableton.
   - Its hint cycles through things you can say ("make a lofi hiphop beat", "listen to this song and rebuild it", "make it darker", ...).
   - It keeps five options: **recreate**, **jam**, **help**, **stop**, **×**.
   - Everything else is plain words or a slash shortcut. The old screen / act / listen / chords / midi / voice options are gone: `/watch`, `/do TASK`, `/midi on|off` and `/voice NAME` still work.

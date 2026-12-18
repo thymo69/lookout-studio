@@ -30,6 +30,12 @@ pub struct Overlay {
     ai_trail: Vec<Pos2>,
     recent: Vec<String>,
     focus_req: bool,
+    /// where the orb is this frame; hovering it opens the line
+    orb_rect: Rect,
+    /// the line was opened by hovering the orb (closes again when the pointer leaves)
+    hover_open: bool,
+    hover_left: Option<f32>,
+    hover_focused: bool,
     ask_since: f32,
     traces: Vec<Trace>,
     traces_for: Vec2,
@@ -50,7 +56,7 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(shared: Arc<Shared>, font: f32) -> Self {
-        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
+        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, orb_rect: Rect::NOTHING, hover_open: false, hover_left: None, hover_focused: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
     }
 }
 
@@ -932,7 +938,12 @@ impl Overlay {
         let want = self.shared.ask_open.load(Ordering::Relaxed) && self.shared.show.load(Ordering::Relaxed);
         crate::cozy::WANTED.store(self.shared.pending.lock().unwrap().is_some(), Ordering::Relaxed);
         if want && !self.was_ask {
-            self.focus_req = true;
+            // opened by the hotkey: type at once. Opened by hovering the orb: the line takes the
+            // keyboard only when the pointer moves onto it, so a passing glance doesn't pull focus
+            // away from Ableton.
+            if !self.hover_open {
+                self.focus_req = true;
+            }
             self.ask_since = t;
         }
         self.was_ask = want;
@@ -956,6 +967,8 @@ impl Overlay {
             .with_transparent(true)
             .with_always_on_top()
             .with_taskbar(false)
+            // appearing (on hover) must not take the keyboard from Ableton; focus comes on request
+            .with_active(false)
             .with_resizable(false)
             .with_position(pos)
             .with_inner_size(egui::vec2(w, h));
@@ -967,6 +980,10 @@ impl Overlay {
             // (developers can see it in captures with LOOKOUT_SHOW_LINE=1; never the default)
             if !self.line_hidden && std::env::var_os("LOOKOUT_SHOW_LINE").is_none() {
                 self.line_hidden = hide_from_capture(LINE_TITLE);
+            }
+            if self.hover_open && !self.hover_focused && vctx.input(|i| i.pointer.hover_pos().is_some()) {
+                self.focus_req = true;
+                self.hover_focused = true;
             }
             if self.focus_req {
                 vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1158,6 +1175,34 @@ impl Overlay {
         });
     }
 
+    /// Hovering the orb brings the line up; it goes again 1.5 s after the pointer leaves both, as
+    /// long as nothing has been typed. A line opened with the hotkey stays until closed.
+    fn orb_opens_line(&mut self, t: f32) {
+        let open = self.shared.ask_open.load(Ordering::Relaxed);
+        if !open {
+            self.hover_open = false;
+            self.hover_focused = false;
+        }
+        let over_orb = self.orb_rect.expand(6.0).contains(self.cursor);
+        if over_orb && !open && self.shared.show.load(Ordering::Relaxed) {
+            self.hover_open = true;
+            self.hover_focused = false;
+            self.shared.ask_open.store(true, Ordering::Relaxed);
+        }
+        if !(self.hover_open && open) {
+            self.hover_left = None;
+            return;
+        }
+        let over_line = self.line_rect.expand(12.0).contains(self.cursor);
+        if over_orb || over_line || !self.input.is_empty() {
+            self.hover_left = None;
+        } else if t - *self.hover_left.get_or_insert(t) > 1.5 {
+            self.shared.ask_open.store(false, Ordering::Relaxed);
+            self.hover_open = false;
+            self.hover_left = None;
+        }
+    }
+
     /// The overlay is click-through except while the pointer is over the notch.
     fn update_passthrough(&mut self, ctx: &egui::Context) {
         use windows_sys::Win32::Foundation::POINT;
@@ -1264,7 +1309,9 @@ impl eframe::App for Overlay {
             let age = at.elapsed().as_secs_f32();
             let fade = if age <= FADE_START { 1.0 } else { (1.0 - (age - FADE_START) / (FADE_END - FADE_START)).clamp(0.0, 1.0) };
             let orb = draw_orb(&painter, screen, t, self.cursor, torch);
-            self.panel_top = orb.max.y + 6.0;
+            self.orb_rect = orb;
+            // the line sits just under the orb's lowest reach, so it doesn't follow its drift
+            self.panel_top = screen.min.y + 105.0 + ORB_R * 1.32 * 1.5 + 4.0;
             if self.line_rect.is_positive() {
                 let veil = painter.with_clip_rect(self.line_rect.expand(110.0));
                 draw_mist_layers(&veil, screen, t, &self.mist, torch, 0.9);
@@ -1289,6 +1336,7 @@ impl eframe::App for Overlay {
             self.draw_ai_cursor(&painter, &ctx, t);
             self.draw_confirm(&painter, screen, t);
         });
+        self.orb_opens_line(t);
         self.pill(&ctx, screen, t, acting);
         self.update_passthrough(&ctx);
         ctx.request_repaint_after(Duration::from_millis(33));
