@@ -1090,6 +1090,33 @@ impl Overlay {
                             Err(e) => caption(&sh, format!("arrange: {e}")),
                         }
                     });
+                } else if let Some(rest) = q.strip_prefix("/recreate") {
+                    // listen to a track and rebuild it in Live: "/recreate C:\music\song.mp3 [industrial]",
+                    // or "/recreate 60" = listen to what's playing for 60 s
+                    let rest = rest.trim().to_string();
+                    let sh = shared.clone();
+                    std::thread::spawn(move || {
+                        let words: Vec<&str> = rest.split_whitespace().collect();
+                        let style = words.last().and_then(|w| crate::producer::Style::parse(w));
+                        let what = if style.is_some() { words[..words.len() - 1].join(" ") } else { rest.clone() };
+                        let clip = match what.parse::<f32>() {
+                            Ok(secs) => {
+                                let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
+                                caption(&sh, format!("listening to what's playing for {secs:.0} s…"));
+                                crate::recreate::record(&device, secs)
+                            }
+                            Err(_) if !what.is_empty() => {
+                                caption(&sh, format!("listening to {what}…"));
+                                noisenerd::audio::load_file(std::path::Path::new(what.trim_matches('"')))
+                            }
+                            Err(_) => return caption(&sh, "/recreate FILE [style] or /recreate SECONDS (listens to what's playing)".into()),
+                        };
+                        let r = clip.and_then(|c| crate::recreate::listen(&c)).and_then(|h| {
+                            let st = style.unwrap_or_else(|| crate::recreate::guess_style(h.bpm, h.minor));
+                            crate::recreate::build(&h, st, true)
+                        });
+                        caption(&sh, r.unwrap_or_else(|e| format!("recreate: {e}")))
+                    });
                 } else if let Some(rest) = q.strip_prefix("/check") {
                     // the producer listens to its own mix and fixes the balance ("/check only" = report)
                     let only = rest.contains("only") || rest.contains("report");

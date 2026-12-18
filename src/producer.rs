@@ -827,11 +827,16 @@ fn delete_clip(d: &Daw, track: usize, slot: usize) {
     }
 }
 
+/// Tracks removed to stay within Live's limit since the last call.
+pub fn take_removed() -> Vec<String> {
+    std::mem::take(&mut *removed().lock().unwrap())
+}
+
 pub fn track_names(d: &Daw) -> anyhow::Result<Vec<String>> {
     Ok(strs(&d.query("/live/song/get/track_names", &[])?))
 }
 
-fn find_track(d: &Daw, name: &str) -> anyhow::Result<Option<usize>> {
+pub fn find_track(d: &Daw, name: &str) -> anyhow::Result<Option<usize>> {
     let names = strs(&d.query("/live/song/get/track_names", &[])?);
     Ok(names.iter().position(|n| n.eq_ignore_ascii_case(name)))
 }
@@ -929,9 +934,21 @@ pub fn write_clip(d: &Daw, track: usize, slot: usize, beats: f32, name: &str, no
         }
         d.send("/live/clip/add/notes", &args)?;
     }
-    // read back to be sure the notes landed
-    let back = d.query("/live/clip/get/notes", &[t, s])?;
-    let got = back.len().saturating_sub(2) / 5;
+    // read back to be sure the notes landed (a long clip in windows: one reply has to fit in a
+    // single UDP packet)
+    let got = if notes.len() <= 400 {
+        d.query("/live/clip/get/notes", &[t, s])?.len().saturating_sub(2) / 5
+    } else {
+        let mut n = 0;
+        let mut at = 0.0f32;
+        while at < beats {
+            // notes are counted by start time, so each one lands in exactly one window
+            let v = d.query("/live/clip/get/notes", &[t.clone(), s.clone(), Arg::Int(0), Arg::Int(128), Arg::Float(at), Arg::Float(16.0)])?;
+            n += v.len().saturating_sub(2) / 5;
+            at += 16.0;
+        }
+        n
+    };
     if got < notes.len() {
         anyhow::bail!("clip {name}: wrote {} notes, Live has {got}", notes.len());
     }
@@ -1114,12 +1131,12 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
 
 /// Is this device one of the producer's effects (for any style)? Those get swapped on a restyle;
 /// anything else on the track is the user's and stays.
-fn is_our_fx(dev: &str) -> bool {
+pub fn is_our_fx(dev: &str) -> bool {
     Style::ALL.iter().any(|st| ["drums", "break", "bass", "chords", "lead"].iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
 }
 
 /// Make the effects after the instrument match `want`: remove the producer's old ones, add the new.
-fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String>> {
+pub fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String>> {
     let devs = devices(d, track);
     let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x)).collect();
     if have.len() == want.len() && have.iter().zip(want).all(|(h, w)| h.eq_ignore_ascii_case(w)) {
@@ -1508,12 +1525,12 @@ fn chop_by_roles(spec: &Spec, roles: &[crate::breaks::Role]) -> Vec<Note> {
 }
 
 /// Device names on a track.
-fn devices(d: &Daw, track: usize) -> Vec<String> {
+pub fn devices(d: &Daw, track: usize) -> Vec<String> {
     d.query("/live/track/get/devices/name", &[Arg::Int(track as i32)]).map(|v| strs(&v[1.min(v.len())..])).unwrap_or_default()
 }
 
 /// Put `want` ("category:name") on a Lookout track, replacing what the producer loaded before.
-fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
+pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
     let (cat, name) = want.split_once(':').unwrap_or(("sounds", want));
     let before = devices(d, track);
     let got = load_sound(d, track, cat, &[name])?;

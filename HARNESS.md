@@ -152,3 +152,20 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - Note: WASAPI loopback delivers no audio at all while the output is silent, so the glow rests then.
 - Checked: with a 110 Hz pulse on the default output, the right edge's blue went from 58 (silent) to 105–126, pulsing, and back after.
 - The neon frame ("tube") that ran round the screen just inside the edge is gone; the fog and the glow mark the edge.
+
+## Listen and recreate (/recreate, daw_recreate)
+
+- Feed it an audio file (wav, mp3, flac, ogg) or N seconds of whatever is playing (loopback). NoiseNerd does the listening:
+  - tempo and beat grid, with swing;
+  - kick, snare and hat hits;
+  - the bass line;
+  - the melody, up to four notes at once;
+  - the key.
+- Lookout writes four song-long clips into a new scene and onto the arrangement from bar 1:
+  - drums;
+  - bass;
+  - chords (the melody's lower voices);
+  - lead (the melody's top voice).
+- Sounds come from the producer's style tables. Name a style ("/recreate song.mp3 industrial"), or it is guessed from tempo and key.
+- `dry_run` in the MCP tool reports what was heard (tempo, key, chord per bar, notes per part) without touching Live.
+- Long clips are read back in 16-beat windows so each reply fits one UDP packet.

@@ -24,6 +24,7 @@ mod native;
 mod breaks;
 mod midisetup;
 mod mixcheck;
+mod recreate;
 mod model;
 mod overlay;
 mod uia;

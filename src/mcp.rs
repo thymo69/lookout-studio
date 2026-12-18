@@ -40,6 +40,7 @@ fn tools() -> Value {
         t("daw_change", "Change the last sketch in plain words and rebuild it in Live: 'darker', 'busier hats', 'swap the piano for a pad', 'louder drums', 'more reverb on the lead', 'pan the chords left', 'no bass', 'add a lead', 'faster' / '92 bpm', 'in F minor', 'make a chorus' (a new scene), 'another take'. play defaults to true.", json!({"request": {"type": "string"}, "play": {"type": "boolean"}}), json!(["request"])),
         t("daw_arrange", "Lay the last sketch out as a whole song on Live's arrangement timeline: intro, verse, chorus (drop for dance styles), breakdown, chorus, outro, each section built into its own scene and copied along the timeline. play=true starts it from the top.", json!({"play": {"type": "boolean"}}), json!([])),
         t("daw_check", "The producer checks its own mix by ear: plays the current section, records what Live sends to the speakers, reads every Lookout track's meter, and reports tempo, key, loudness, clipping, low end and each part's balance; fix=true (default) moves the faders that are off, up to `passes` (default 2) listens. device = the output Live plays to (part of its name; default LOOKOUT_DAW_OUT or the Windows default). seconds = how long to listen (default one loop, 6-16 s). parts=true (default) then solos each part for 4-6 s: which part strays out of key (with a sound to swap to), who carries the low end, chords muddying the bass.", json!({"parts": {"type": "boolean"}, "fix": {"type": "boolean"}, "passes": {"type": "integer"}, "device": {"type": "string"}, "seconds": {"type": "number"}}), json!([])),
+        t("daw_recreate", "Listen to a track and recreate it in Ableton Live: NoiseNerd finds tempo (with swing), key, kick/snare/hat hits, the bass line and the melody with chords; Lookout writes song-long drums, bass, chords and lead clips (a new scene, and the arrangement from bar 1) with sounds for a style. file = an audio file (wav, mp3, flac, ogg), or record_seconds (10-600) of what device plays (default \"default\" = the Windows default output; loopback:NAME for another output). style (optional; guessed from tempo and key). dry_run=true only reports what was heard.", json!({"file": {"type": "string"}, "record_seconds": {"type": "number"}, "device": {"type": "string"}, "style": {"type": "string"}, "play": {"type": "boolean"}, "dry_run": {"type": "boolean"}}), json!([])),
         t("daw_listen", "The producer that listens: take the chord loop and tempo Lookout heard you play (overlay running, listening on, a few bars played) and build drums, bass, chords (and lead) around it in Live, in the key those chords suggest. style, bars, lead, slot, play; waits for a full loop unless force=true; dry_run=true only says what was heard.", json!({"force": {"type": "boolean"}, "style": {"type": "string"}, "bars": {"type": "integer"}, "lead": {"type": "boolean"}, "slot": {"type": "integer"}, "play": {"type": "boolean"}, "dry_run": {"type": "boolean"}}), json!([])),
         t("daw_jam_track", "Make a 'Lookout jam' track in Live that plays the jam's bass: input from the Lookout loopback MIDI port (default 'Lookout Jam In'), channel 3, monitoring In, a bass sound (default Electric Bass Soft). Run the overlay with --midi-out \"Lookout Jam\" and turn the jam on.", json!({"port": {"type": "string"}, "sound": {"type": "string"}}), json!([])),
         t("daw_sound", "Load a sound from Live's browser onto a track (after what is already there). track: index or name; name: e.g. 'E-Piano Rusty', '909 Core Kit', 'Drift'; category: sounds (presets, default), drums (kits), instruments, audio_effects, midi_effects. With list=true returns names in the category instead (filter by `name` substring).", json!({"track": {}, "name": {"type": "string"}, "category": {"type": "string", "enum": ["sounds", "drums", "instruments", "audio_effects", "midi_effects"]}, "list": {"type": "boolean"}}), json!([])),
@@ -238,6 +239,33 @@ fn call_tool(name: &str, a: &Value) -> Value {
                     sess.save();
                     text(r)
                 }
+                Err(e) => fail(e.to_string()),
+            }
+        }
+        "daw_recreate" => {
+            let clip = if let Some(f) = a["file"].as_str().filter(|f| !f.is_empty()) {
+                match noisenerd::audio::load_file(std::path::Path::new(f)) {
+                    Ok(c) => c,
+                    Err(e) => return fail(format!("couldn't read {f}: {e}")),
+                }
+            } else if let Some(secs) = a["record_seconds"].as_f64() {
+                match crate::recreate::record(a["device"].as_str().unwrap_or("default"), secs as f32) {
+                    Ok(c) => c,
+                    Err(e) => return fail(e.to_string()),
+                }
+            } else {
+                return fail("give file (an audio file) or record_seconds (how long to listen to what's playing)");
+            };
+            let heard = match crate::recreate::listen(&clip) {
+                Ok(h) => h,
+                Err(e) => return fail(e.to_string()),
+            };
+            let style = a["style"].as_str().and_then(crate::producer::Style::parse).unwrap_or_else(|| crate::recreate::guess_style(heard.bpm, heard.minor));
+            if a["dry_run"].as_bool().unwrap_or(false) {
+                return text(crate::recreate::describe(&heard, style));
+            }
+            match crate::recreate::build(&heard, style, a["play"].as_bool().unwrap_or(true)) {
+                Ok(r) => text(r),
                 Err(e) => fail(e.to_string()),
             }
         }
