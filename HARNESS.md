@@ -253,3 +253,10 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - optional `date` = "YYYY-MM-DD[ HH:MM]" UTC;
   - its description carries the hand-steppable method (`sky::METHOD`), so a small local model can check a number.
 - **On screen:** the chronosphere ring around the orb shows every body as a tiny dim glow at its true longitude from the galactic-centre marker, nudged in or out by its latitude. The Moon carries a soft shade for its phase. Hovering the orb shows the Moon's lit percentage and the closest planet pair.
+
+## Shortcut and tray
+
+- `scripts/add-shortcut.ps1` adds **Lookout Studio** to the Start menu with the orb icon (`assets/lookout.ico`, drawn by the same formula as the tray icon), listening to what the PC plays (`--input loopback:default`).
+  - Search "Lookout" in Start to launch it, or right-click it there and choose Pin to taskbar.
+  - If Lookout has run once, the script also tells Windows to keep its tray icon visible instead of under the ^.
+  - Run it from a normal terminal: `powershell -ExecutionPolicy Bypass -File .\scripts\add-shortcut.ps1`.
