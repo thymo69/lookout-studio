@@ -117,7 +117,7 @@ impl Default for Config {
             act: false,
             grounding: false,
             live: false,
-            studio: false,
+            studio: true,
             input: None,
             midi_out: None,
             gate: 0.01,
@@ -140,9 +140,17 @@ impl Default for Config {
     }
 }
 
-pub const HELP: &str = "lookout - live screen overlay driven by a local vision model
+pub const HELP: &str = "lookout studio - an artist's companion for Ableton Live
 
-USAGE: lookout [options]
+USAGE: lookout-studio [options]
+  --input NAME       what to listen to: part of a device name, or loopback:default for what the PC
+                     plays (default: the Windows default input, your mic or interface)
+  --no-listen        don't listen at all (no orb, no tuner, no jam)
+  --midi-out NAME    send live notes and chords to a MIDI port (part of its name)
+Press Ctrl+Alt+K and say what you want in plain words (\"make a lofi beat\", \"check the mix\",
+\"listen to this song and rebuild it\"); type help there for more.
+
+ADVANCED (the chat model and screen tools):
   --endpoint URL     chat completions URL   (default http://127.0.0.1:8080/v1/chat/completions)
   --model NAME       model name sent to the server (default local)
   --interval-ms N    time between screen checks (default 1000)
@@ -211,6 +219,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
             "--live" => c.live = true,
             "--studio" => c.studio = true,
             "--input" => { c.input = Some(val(&mut i, "--input")?); c.studio = true; }
+            "--no-listen" => c.studio = false,
             "--midi-out" => { c.midi_out = Some(val(&mut i, "--midi-out")?); c.studio = true; }
             "--gate" => c.gate = val(&mut i, "--gate")?.parse().map_err(|e| format!("--gate: {e}"))?,
             "--list-audio" => c.list_audio = true,

@@ -41,7 +41,6 @@ pub struct Overlay {
     card_seen: Rect,
     #[allow(dead_code)]
     menu_h: f32,
-    wash_rect: Rect,
     line_hidden: bool,
     mist: Vec<egui::TextureHandle>,
     line_rect: Rect,
@@ -51,7 +50,7 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(shared: Arc<Shared>, font: f32) -> Self {
-        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, wash_rect: Rect::NOTHING, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
+        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
     }
 }
 
@@ -232,6 +231,15 @@ fn brush(p: &egui::Painter, a: Pos2, b: Pos2, h: f32, seed: f32, blots: &mut Vec
 const NAVY: Color32 = Color32::from_rgb(238, 234, 248);
 const EMBER: Color32 = Color32::from_rgb(200, 176, 255);
 const LINE_TITLE: &str = "Lookout line";
+/// What the empty line suggests, one at a time: what Lookout can do, in the artist's words.
+const HINTS: [&str; 6] = [
+    "make a lofi hiphop beat",
+    "listen to this song and rebuild it",
+    "make it darker",
+    "turn it into a song",
+    "check the mix",
+    "jam with me",
+];
 
 /// Cut the line's window to exactly these ink blots (circles in points). Windows composites this
 /// little window without its alpha, so instead of painting transparency we give it a shape:
@@ -392,16 +400,6 @@ pub fn cloud(painter: &egui::Painter, r: Rect, t: f32, a: f32) {
     painter.rect_stroke(r.expand(1.0), CornerRadius::same(18), Stroke::new(1.0, col([176, 140, 255], 0.35 * breathe * a)), StrokeKind::Outside);
 }
 
-/// A faint dotted wireframe line between two pieces of the interface.
-pub fn connector(painter: &egui::Painter, a: Pos2, b: Pos2, t: f32) {
-    let d = b - a;
-    let n = (d.length() / 9.0) as usize;
-    for i in 0..n {
-        let f = (i as f32 + (t * 0.8) % 1.0) / n as f32;
-        painter.circle_filled(a + d * f, 1.2, col([200, 176, 255], 0.3));
-    }
-}
-
 /// Text with a soft dark shadow, so it reads over anything on a clear overlay.
 pub fn stext(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: impl ToString, font: FontId, color: Color32) {
     let text = text.to_string();
@@ -510,95 +508,121 @@ pub fn draw_highlights(painter: &egui::Painter, ppp: f32, t: f32) {
     }
 }
 
-/// Sunset palette across the tuner: dusk violet at the edges, warm gold in the middle (in tune).
-fn sunset(u: f32) -> [u8; 3] {
-    const STOPS: [(f32, [u8; 3]); 5] = [(0.0, [70, 34, 120]), (0.28, [196, 70, 140]), (0.5, [255, 170, 90]), (0.72, [196, 70, 140]), (1.0, [70, 34, 120])];
-    let u = u.clamp(0.0, 1.0);
-    let i = STOPS.iter().rposition(|(x, _)| *x <= u).unwrap_or(0).min(STOPS.len() - 2);
-    let (x0, c0) = STOPS[i];
-    let (x1, c1) = STOPS[i + 1];
-    mix(c0, c1, (u - x0) / (x1 - x0))
-}
-
-/// The tuner, top centre: a soft sunset band that fades out at every edge, a little sun that
-/// sits on the horizon where your pitch is (gold and glowing when in tune), the note above it.
-/// It fades in with a note and fades away a second after you stop.
-/// Where the tuner sits: the crown of the formation, top centre. The input panel hangs below.
-pub fn tuner_centre(screen: Rect) -> Pos2 {
-    Pos2::new(screen.center().x, screen.min.y + 78.0)
-}
-const TUNER_W: f32 = 560.0;
-const TUNER_H: f32 = 64.0;
-
 /// Show the note name until then: set when someone addresses the tuner ("tuner", "what note").
 pub static TUNER_ADDRESSED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 pub fn address_tuner(secs: f32) {
     *TUNER_ADDRESSED.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(secs));
 }
 
-pub fn draw_tuner(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2) {
+/// Where the orb floats: top centre, drifting slowly on a wide figure-eight.
+pub fn orb_centre(screen: Rect, t: f32) -> Pos2 {
+    Pos2::new(screen.center().x + 16.0 * (t * 0.11).sin(), screen.min.y + 96.0 + 9.0 * (t * 0.17).sin() * (t * 0.07).cos())
+}
+pub const ORB_R: f32 = 26.0;
+
+/// How the orb pulses: 0..1 swell right after a beat (bigger on the one), from the tempo Lookout
+/// hears; a slow breath when there's no beat.
+pub fn orb_pulse(t: f32) -> (f32, bool) {
+    let j = crate::jam::view().lock().unwrap().clone();
+    match j.last_beat {
+        Some(b) if j.bpm > 0.0 && b.elapsed().as_secs_f32() < 4.0 * 60.0 / j.bpm => {
+            let beat = 60.0 / j.bpm;
+            let since = b.elapsed().as_secs_f32();
+            ((1.0 - since / (beat * 0.6)).clamp(0.0, 1.0).powf(2.0) * if j.beat == 0 { 1.0 } else { 0.6 }, true)
+        }
+        _ => (0.5 + 0.5 * (t * std::f32::consts::TAU * 0.12).sin() * 0.3, false),
+    }
+}
+
+/// The tuner as a floating, aethereal orb: a soft violet glow that turns gold as you come in tune,
+/// its bright core leaning towards sharp or flat, swelling on every beat with ripples rolling out.
+/// Hover (or ask "what note") to read the note, chord, key and tempo beside it.
+pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, busy: f32) -> Rect {
     let v = crate::live::view().lock().unwrap().clone();
-    if v.input.is_empty() {
-        return;
-    }
+    let c = orb_centre(screen, t);
+    let (pulse, on_beat) = orb_pulse(t);
     let since = v.last_event.map(|e| e.elapsed().as_secs_f32()).unwrap_or(99.0);
-    let vis = if v.note.is_some() { 1.0 } else { (1.0 - (since - 0.15) / 0.5).clamp(0.0, 1.0) * 0.6 + 0.12 };
-    let (w, h) = (TUNER_W, TUNER_H);
-    let c = tuner_centre(screen);
-    let band = Rect::from_center_size(c, Vec2::new(w, h));
-    // the band: a mesh with sunset colours across and a fade to nothing at every edge
-    let mut mesh = egui::epaint::Mesh::default();
-    let cols = 32;
-    let rows = [(0.0, 0.0), (0.3, 0.55), (0.5, 1.0), (0.7, 0.55), (1.0, 0.0)];
-    let breathe = 0.85 + 0.15 * (t * 0.7).sin();
-    for i in 0..=cols {
-        let u = i as f32 / cols as f32;
-        let edge = (std::f32::consts::PI * u).sin().powf(1.4);
-        for (y, a) in rows {
-            let alpha = 0.38 * edge * a * vis * breathe;
-            let p = Pos2::new(band.min.x + u * w, band.min.y + y * h);
-            mesh.colored_vertex(p, col(sunset(u), alpha));
-        }
+    let heard = if v.note.is_some() { 1.0 } else { (1.0 - (since - 0.2) / 1.2).clamp(0.0, 1.0) };
+    let presence = 0.45 + 0.55 * heard.max(if on_beat { 0.6 } else { 0.0 });
+    let cents = if v.note.is_some() { v.cents.clamp(-50.0, 50.0) } else { 0.0 };
+    let tune = if v.note.is_some() { 1.0 - (cents.abs() / 30.0).min(1.0) } else { 0.0 };
+    // colour: dusk violet → rose → gold as the note comes in tune
+    let hue = mix(mix([128, 96, 220], [214, 96, 170], heard * (1.0 - tune)), [255, 198, 110], tune * heard);
+    let r = ORB_R * (1.0 + 0.32 * pulse);
+    // halo: many faint discs, widest first
+    for k in (1..=14).rev() {
+        let f = k as f32 / 14.0;
+        let rr = r * (1.0 + 2.6 * f);
+        painter.circle_filled(c, rr, col(hue, (0.05 * (1.0 - f) + 0.012) * presence));
     }
-    let n = rows.len() as u32;
-    for i in 0..cols as u32 {
-        for j in 0..n - 1 {
-            let a = i * n + j;
-            let b = (i + 1) * n + j;
-            mesh.add_triangle(a, b, a + 1);
-            mesh.add_triangle(b, b + 1, a + 1);
-        }
+    // the body: a shimmering rim (radius wobbles a little, like a soap bubble) filled soft
+    let n = 72;
+    let mut rim = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let wob = 1.0 + 0.022 * (a * 3.0 + t * 1.3).sin() + 0.015 * (a * 5.0 - t * 0.9).sin() + 0.02 * busy * (a * 9.0 + t * 4.0).sin();
+        rim.push(c + Vec2::new(a.cos(), a.sin()) * r * wob);
     }
-    painter.add(egui::Shape::mesh(mesh));
-    // horizon and the centre mark
-    painter.line_segment([Pos2::new(c.x - w * 0.36, c.y), Pos2::new(c.x + w * 0.36, c.y)], Stroke::new(1.0, Color32::from_white_alpha((70.0 * vis) as u8)));
-    painter.line_segment([Pos2::new(c.x, c.y - 12.0), Pos2::new(c.x, c.y + 12.0)], Stroke::new(1.5, Color32::from_white_alpha((150.0 * vis) as u8)));
-    if let Some(note) = v.note {
-        let cents = v.cents.clamp(-50.0, 50.0);
-        let in_tune = cents.abs() < 5.0;
-        let sx = c.x + cents / 50.0 * w * 0.36;
-        let sun = if in_tune { [255, 200, 110] } else { sunset(0.5 + cents / 50.0 * 0.5 * 0.56) };
-        let glow = if in_tune { 1.0 } else { 0.55 };
-        for k in (1..=7).rev() {
-            let f = k as f32 / 7.0;
-            painter.circle_filled(Pos2::new(sx, c.y), 9.0 + 30.0 * f * glow, col(sun, 0.10 * (1.0 - f) + 0.02));
-        }
-        painter.circle_filled(Pos2::new(sx, c.y), 9.0, col(sun, 1.0));
-        // mild psychedelia: slow rings rolling out from the sun, shifting through the sunset
+    painter.add(egui::Shape::convex_polygon(rim.clone(), col(hue, 0.10 * presence), Stroke::NONE));
+    // light filling the sphere from the middle, so the edge glows away instead of being drawn
+    for k in (1..=10).rev() {
+        let f = k as f32 / 10.0;
+        painter.circle_filled(c, r * f, col(mix(hue, [236, 226, 255], 0.35 * (1.0 - f)), 0.035 * presence));
+    }
+    painter.add(egui::Shape::closed_line(rim, Stroke::new(1.0, col(mix(hue, [255, 255, 255], 0.5), 0.14 * presence))));
+    // a faint highlight up and to the left: it reads as a sphere, not a disc
+    let hi = c + Vec2::new(-r * 0.38, -r * 0.42);
+    for k in (1..=5).rev() {
+        let f = k as f32 / 5.0;
+        painter.circle_filled(hi, r * 0.28 * f, Color32::from_white_alpha((14.0 * (1.0 - f) * presence + 2.0) as u8));
+    }
+    // the core: leans right when sharp, left when flat; brighter in tune
+    let core = c + Vec2::new(cents / 50.0 * r * 0.45, -r * 0.12);
+    for k in (1..=8).rev() {
+        let f = k as f32 / 8.0;
+        painter.circle_filled(core, r * 0.55 * f, col(mix(hue, [255, 250, 240], 0.5 * (1.0 - f)), (0.10 + 0.25 * tune * heard) * (1.0 - f) * presence + 0.02));
+    }
+    // ripples: one rolls out on each beat; slow ones while Lookout works
+    if on_beat {
+        let w = 1.0 - pulse;
+        painter.circle_stroke(c, r * (1.15 + 1.6 * w), Stroke::new(1.0, col(hue, 0.35 * pulse * presence)));
+    }
+    if busy > 0.01 {
         for k in 0..3 {
-            let ph = ((t * 0.4 + k as f32 / 3.0) % 1.0) as f32;
-            let ring = sunset((0.5 + 0.5 * (ph * 6.28 + t * 0.3).sin()).clamp(0.0, 1.0));
-            painter.add(egui::Shape::ellipse_stroke(Pos2::new(sx, c.y), Vec2::new(14.0 + ph * 120.0, 6.0 + ph * 26.0), Stroke::new(1.2, col(ring, 0.35 * (1.0 - ph) * vis))));
+            let ph = (t * 0.35 + k as f32 / 3.0) % 1.0;
+            painter.circle_stroke(c, r * (1.2 + 2.4 * ph), Stroke::new(1.0, col([170, 140, 255], 0.3 * (1.0 - ph) * busy)));
         }
-        let hovered = band.expand(16.0).contains(cursor);
-        let addressed = TUNER_ADDRESSED.lock().unwrap().is_some_and(|u| std::time::Instant::now() < u);
-        if !(hovered || addressed) {
-            return;
-        }
-        let name = crate::live::note_name(note);
-        stext(painter, Pos2::new(c.x - w * 0.36 + 6.0, c.y - 2.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(34.0), Color32::from_white_alpha((255.0 * vis) as u8));
-        stext(painter, Pos2::new(c.x, band.max.y + 4.0), egui::Align2::CENTER_TOP, format!("{:+.0} cents · {:.1} Hz", if v.cents.abs() < 0.5 { 0.0 } else { v.cents }, v.hz), FontId::proportional(15.0), col([255, 214, 170], 0.9 * vis));
     }
+    let area = Rect::from_center_size(c, Vec2::splat(r * 3.0));
+    // words only when asked for: hovering the orb, or "what note"
+    let addressed = TUNER_ADDRESSED.lock().unwrap().is_some_and(|u| std::time::Instant::now() < u);
+    if area.contains(cursor) || addressed {
+        let soft = Color32::from_rgb(214, 204, 236);
+        if let Some(note) = v.note {
+            stext(painter, c + Vec2::new(r * 1.9, -8.0), egui::Align2::LEFT_CENTER, crate::live::note_name(note), FontId::proportional(30.0), Color32::from_white_alpha(240));
+            stext(painter, c + Vec2::new(r * 1.9, 16.0), egui::Align2::LEFT_CENTER, format!("{:+.0} cents · {:.1} Hz", if v.cents.abs() < 0.5 { 0.0 } else { v.cents }, v.hz), FontId::proportional(13.0), soft);
+        }
+        let chord = crate::chords::view().lock().unwrap().chord.clone();
+        let j = crate::jam::view().lock().unwrap().clone();
+        let mut bits = Vec::new();
+        if let Some(ch) = chord {
+            bits.push(ch);
+        }
+        if let Some(k) = &v.key {
+            bits.push(k.clone());
+        }
+        if j.bpm > 0.0 {
+            bits.push(format!("{:.0} BPM", j.bpm));
+        }
+        if crate::jam::JAM_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            bits.push("jamming".into());
+        }
+        if bits.is_empty() {
+            bits.push(if v.input.is_empty() { "not listening".into() } else { "listening…".into() });
+        }
+        stext(painter, c + Vec2::new(-r * 1.9, 0.0), egui::Align2::RIGHT_CENTER, bits.join("  ·  "), FontId::proportional(15.0), soft);
+    }
+    area
 }
 
 /// "tuner", "/tuner", "what note", "which note am I playing": show the note for a while.
@@ -646,72 +670,6 @@ pub fn install_font(ctx: &egui::Context) -> Option<String> {
     }
     ctx.set_fonts(fonts);
     Some(names.join(", "))
-}
-
-/// One line inside the wash: the chord, the key and its scale, where the notes go.
-pub fn draw_studio_line(painter: &egui::Painter, r: Rect, v: &crate::live::LiveView) {
-    let cv = crate::chords::view().lock().unwrap().clone();
-    let chord = cv.chord.clone().unwrap_or_else(|| if cv.running { "–".into() } else { "…".into() });
-    let key = match &v.key {
-        Some(k) => format!("{k} · {}", crate::chords::scale_of(k).unwrap_or_default()),
-        None => "listening for the key".into(),
-    };
-    let g = painter.layout_no_wrap(chord, FontId::proportional(20.0), NAVY);
-    let cw = g.size().x;
-    sgalley(painter, Pos2::new(r.min.x + 8.0, r.center().y - g.size().y / 2.0), g, NAVY);
-    stext(painter, Pos2::new(r.min.x + 22.0 + cw, r.center().y), egui::Align2::LEFT_CENTER, key, FontId::proportional(13.0), Color32::from_rgb(60, 72, 120));
-    let midi = if v.midi_out.is_empty() { "MIDI off".to_string() } else { format!("→ {}", clip_name(&v.midi_out)) };
-    let mg = painter.layout_no_wrap(midi.clone(), FontId::proportional(11.0), EMBER);
-    let mw = mg.size().x;
-    stext(painter, Pos2::new(r.max.x - 8.0, r.center().y), egui::Align2::RIGHT_CENTER, midi, FontId::proportional(11.0), EMBER);
-    // the jam: tempo, and a dot that flashes on each beat (bigger on the one)
-    if crate::jam::JAM_ON.load(std::sync::atomic::Ordering::Relaxed) {
-        let j = crate::jam::view().lock().unwrap().clone();
-        let label = if j.bpm > 0.0 { format!("jam {:.0}", j.bpm) } else { "jam ·".into() };
-        let x = r.max.x - 22.0 - mw;
-        let jg = painter.layout_no_wrap(label.clone(), FontId::proportional(11.0), EMBER);
-        stext(painter, Pos2::new(x, r.center().y), egui::Align2::RIGHT_CENTER, label, FontId::proportional(11.0), EMBER);
-        let flash = j.last_beat.filter(|_| j.playing).map(|b| (1.0 - b.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0)).unwrap_or(0.0);
-        let rad = 2.5 + flash * if j.beat == 0 { 3.5 } else { 2.0 };
-        painter.circle_filled(Pos2::new(x - jg.size().x - 9.0, r.center().y), rad, Color32::from_rgb(255, (196.0 - 60.0 * flash) as u8, 140));
-    }
-}
-
-/// Velvet folds at the wash's sides: soft dark-red vertical pleats, slowly breathing.
-#[allow(dead_code)]
-pub fn curtains(painter: &egui::Painter, all: Rect, t: f32) {
-    for side in [-1.0f32, 1.0] {
-        let edge = if side < 0.0 { all.min.x } else { all.max.x };
-        for k in 0..7 {
-            let x = edge + side * (6.0 + k as f32 * 9.0) + (t * 0.5 + k as f32).sin() * 1.5;
-            let shade = 0.5 + 0.5 * (k as f32 * 1.9 + t * 0.3).sin();
-            let a = 0.22 * (1.0 - k as f32 / 7.0) * (0.5 + 0.5 * shade);
-            painter.line_segment([Pos2::new(x, all.min.y + 10.0), Pos2::new(x, all.max.y - 6.0)], Stroke::new(7.0, col([120, 12, 26], a)));
-        }
-    }
-}
-
-/// A faint zigzag along the bottom of the wash, drifting sideways.
-#[allow(dead_code)]
-pub fn zigzag(painter: &egui::Painter, all: Rect, t: f32) {
-    let y = all.max.y + 18.0;
-    let (period, amp) = (18.0, 5.0);
-    let shift = (t * 6.0) % period;
-    let mut pts = Vec::new();
-    let mut x = all.min.x + 30.0 - shift;
-    let mut up = true;
-    while x < all.max.x - 30.0 {
-        pts.push(Pos2::new(x.max(all.min.x + 30.0), y + if up { -amp } else { amp }));
-        x += period / 2.0;
-        up = !up;
-    }
-    if pts.len() > 2 {
-        painter.add(egui::Shape::line(pts, Stroke::new(1.3, col([236, 226, 205], 0.22))));
-    }
-}
-
-fn clip_name(s: &str) -> String {
-    if s.chars().count() > 22 { format!("{}…", s.chars().take(21).collect::<String>()) } else { s.to_string() }
 }
 
 /// A circuit trace: starts at the tube, runs inwards in right angles, ends in a node.
@@ -818,12 +776,15 @@ pub fn caption_pub(shared: &Shared, msg: String) {
     caption(shared, msg);
 }
 
-/// Listen to a track and rebuild it in Live, on its own thread, with progress in the captions.
-fn start_recreate(shared: &std::sync::Arc<Shared>, src: crate::recreate::Source, style: Option<crate::producer::Style>) {
+/// Do a studio request on its own thread, with progress in the captions.
+fn start_studio(shared: &std::sync::Arc<Shared>, i: crate::studio::Intent) {
     let sh = shared.clone();
+    shared.busy.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
-        let r = crate::recreate::run(src, style, &|m| caption(&sh, m));
-        caption(&sh, r.unwrap_or_else(|e| format!("recreate: {e}")));
+        if let Some(r) = crate::studio::run(i, &|m| caption(&sh, m)) {
+            caption(&sh, r);
+        }
+        sh.busy.store(false, Ordering::Relaxed);
     });
 }
 
@@ -1000,12 +961,6 @@ impl Overlay {
             .with_inner_size(egui::vec2(w, h));
         let shared = self.shared.clone();
         self.line_rect = Rect::from_min_size(pos, egui::vec2(w, h));
-        let current = *shared.voice.lock().unwrap();
-        let watching = !shared.paused.load(Ordering::Relaxed);
-        let acting_on = shared.act_mode.load(Ordering::Relaxed);
-        let listening = crate::live::LISTEN.load(Ordering::Relaxed) && !crate::live::view().lock().unwrap().input.is_empty();
-        let chords_on = crate::chords::CHORDS_ON.load(Ordering::Relaxed);
-        let midi_on = crate::live::MIDI_SEND.load(Ordering::Relaxed) && crate::live::MIDI.lock().unwrap().is_some();
         let jam_on = crate::jam::JAM_ON.load(Ordering::Relaxed);
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
             let vctx = ui.ctx().clone();
@@ -1048,7 +1003,7 @@ impl Overlay {
                 p.add(egui::Shape::line(pts, Stroke::new(2.2, over_key(c, lit))));
             }
             let te = egui::TextEdit::singleline(&mut self.input)
-                .hint_text(egui::RichText::new(if acting_on { "tell Lookout what to do" } else { "ask Lookout" }).size(18.0).color(over_key(Color32::from_rgb(150, 138, 186), lit)))
+                .hint_text(egui::RichText::new(HINTS[((t / 4.0) as usize) % HINTS.len()]).size(18.0).color(over_key(Color32::from_rgb(150, 138, 186), lit)))
                 .font(FontId::proportional(18.0))
                 .text_color(navy)
                 .desired_width(in_x1 - in_x0 - 24.0)
@@ -1071,156 +1026,53 @@ impl Overlay {
             if enter {
                 let q = self.input.trim().to_string();
                 self.input.clear();
-                let plain_sketch = crate::producer::wants_sketch(&q) && crate::recreate::intent(&q).is_none();
-                let plain_change = q.to_lowercase().starts_with("make it ") && crate::producer::Session::load().is_some();
-                if let Some(rest) = q.strip_prefix("/sketch").or_else(|| q.strip_prefix("/produce")).or(if plain_sketch { Some(q.as_str()) } else { None }) {
-                    // "/sketch lofi in D minor", or plain words: "make a lofi hiphop beat in ableton"
-                    if plain_sketch {
-                        caption(&shared, format!("you: {q}"));
-                    }
-                    let req = rest.trim().to_string();
-                    let sh = shared.clone();
-                    caption(&shared, format!("sketching: {}", if req.is_empty() { "lofi in A minor" } else { &req }));
-                    std::thread::spawn(move || {
-                        let sess = crate::producer::Session::new(crate::producer::parse_request(&req), 0);
-                        match crate::producer::build(&sess, true, true) {
-                            Ok(r) => {
-                                sess.save();
-                                caption(&sh, r)
-                            }
-                            Err(e) => caption(&sh, format!("sketch: {e}")),
-                        }
-                    });
-                } else if q.starts_with("/arrange") || q.starts_with("/song") {
-                    // the sketch as a whole song on Live's timeline
-                    let sh = shared.clone();
-                    caption(&shared, "arranging: building each section, then laying out the song".into());
-                    std::thread::spawn(move || {
-                        let Some(mut sess) = crate::producer::Session::load() else { return caption(&sh, "no sketch yet: /sketch first".into()) };
-                        match crate::producer::arrange(&mut sess, true) {
-                            Ok(r) => {
-                                sess.save();
-                                caption(&sh, r)
-                            }
-                            Err(e) => caption(&sh, format!("arrange: {e}")),
-                        }
-                    });
-                } else if let Some(rest) = q.strip_prefix("/recreate") {
-                    // listen to a track and rebuild it in Live: "/recreate C:\music\song.mp3 [industrial]",
-                    // or "/recreate 60" = listen to what's playing for 60 s
-                    let words: Vec<String> = rest.split_whitespace().map(String::from).collect();
-                    let style = words.last().and_then(|w| crate::producer::Style::parse(w));
-                    let what = if style.is_some() { words[..words.len() - 1].join(" ") } else { words.join(" ") };
-                    let src = match what.parse::<f32>() {
-                        Ok(secs) => crate::recreate::Source::Playing(secs),
-                        Err(_) if !what.is_empty() => crate::recreate::Source::File(what.trim_matches('"').to_string()),
-                        Err(_) => crate::recreate::Source::Playing(45.0),
-                    };
-                    start_recreate(&shared, src, style);
-                } else if let Some((src, style)) = crate::recreate::intent(&q) {
-                    // plain words: "listen to this track and make a jam in ableton"
-                    caption(&shared, format!("you: {q}"));
-                    start_recreate(&shared, src, style);
-                } else if let Some(rest) = q.strip_prefix("/check") {
-                    // the producer listens to its own mix and fixes the balance ("/check only" = report)
-                    let only = rest.contains("only") || rest.contains("report");
-                    let quick = rest.contains("quick");
-                    let sh = shared.clone();
-                    caption(&shared, "listening to the mix…".into());
-                    std::thread::spawn(move || {
-                        let Some(mut sess) = crate::producer::Session::load() else { return caption(&sh, "no sketch yet: /sketch first".into()) };
-                        let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
-                        match crate::mixcheck::check(&mut sess, &device, 0.0, !only, 2, !quick) {
-                            Ok(r) => caption(&sh, r),
-                            Err(e) => caption(&sh, format!("check: {e}")),
-                        }
-                    });
-                } else if let Some(rest) = q.strip_prefix("/change").or_else(|| q.strip_prefix("/make it")).or(if plain_change { Some(&q[8..]) } else { None }) {
-                    // plain-words changes to the last sketch: "/change darker, busier hats", "make it darker"
-                    let req = if q.starts_with("/make it") || plain_change { format!("make it {rest}") } else { rest.trim().to_string() };
-                    let sh = shared.clone();
-                    std::thread::spawn(move || {
-                        let Some(mut sess) = crate::producer::Session::load() else { return caption(&sh, "no sketch yet: /sketch first".into()) };
-                        let did = crate::producer::revise(&mut sess, &req);
-                        if did.is_empty() {
-                            return caption(&sh, "try: darker, busier, swap the piano for a pad, louder drums, more reverb, make a chorus".into());
-                        }
-                        match crate::producer::build(&sess, true, true) {
-                            Ok(r) => {
-                                sess.save();
-                                caption(&sh, format!("{}\n{r}", did.join(", ")))
-                            }
-                            Err(e) => caption(&sh, format!("change: {e}")),
-                        }
-                    });
-                } else if let Some(rest) = q.strip_prefix("/listen") {
-                    // build around what was just played: "/listen house with a lead"
-                    let req = rest.trim().to_lowercase();
-                    let sh = shared.clone();
-                    let heard = crate::jam::heard_song().lock().unwrap().clone();
-                    match heard {
-                        None => caption(&shared, "nothing heard yet: play your loop twice through, then /listen".into()),
-                        Some(h) if !h.looped && !req.contains("now") => caption(&shared, format!("still learning the loop ({}): keep playing, or /listen now", h.chords.join(" "))),
-                        Some(h) => {
-                            caption(&shared, format!("heard {} at {:.0} BPM, building", h.chords.join(" "), h.bpm));
-                            std::thread::spawn(move || {
-                                let style = crate::producer::Style::parse(&req);
-                                let key = crate::live::view().lock().unwrap().key.clone();
-                                let spec = crate::producer::spec_from_heard(&h.chords, h.bpm, key.as_deref(), style, None, req.contains("lead") || req.contains("melod"));
-                                let sess = crate::producer::Session::new(spec, 0);
-                                match crate::producer::build(&sess, true, true) {
-                                    Ok(r) => {
-                                        sess.save();
-                                        caption(&sh, r)
-                                    }
-                                    Err(e) => caption(&sh, format!("listen: {e}")),
-                                }
-                            });
-                        }
-                    }
-                } else if let Some(rest) = q.strip_prefix("/jam") {
-                    caption(&shared, crate::jam::command(rest));
-                } else if q.starts_with("/voice") {
-                    match crate::config::Voice::from_name(q.trim_start_matches("/voice").trim()) {
-                        Some(v) => set_voice(&shared, v),
-                        None => caption(&shared, "voices: lynch cooper loglady gordon albert truman giant audrey plain".into()),
-                    }
-                } else if is_tuner_ask(&q) {
-                    address_tuner(10.0);
-                } else if !q.is_empty() {
+                if !q.is_empty() {
                     self.recent.retain(|x| x != &q);
                     self.recent.insert(0, q.clone());
                     self.recent.truncate(5);
                     // only now does the request become visible (and readable in screenshots)
                     caption(&shared, format!("you: {q}"));
-                    if let Some(task) = q.strip_prefix("/do ") {
-                        shared.request_hwnd.store(shared.target_hwnd.load(Ordering::Relaxed), Ordering::Relaxed);
-                        *shared.act_request.lock().unwrap() = Some(task.trim().to_string());
-                    } else if acting_on {
-                        shared.request_hwnd.store(shared.target_hwnd.load(Ordering::Relaxed), Ordering::Relaxed);
-                        *shared.act_request.lock().unwrap() = Some(q);
-                    } else {
-                        *shared.query.lock().unwrap() = Some(q);
-                    }
-                    self.act_hold = 3.0;
                     shared.ask_open.store(false, Ordering::Relaxed);
+                }
+                use crate::studio::Intent;
+                match crate::studio::route(&q, crate::producer::Session::load().is_some()) {
+                    _ if q.is_empty() => {}
+                    Intent::Tuner => address_tuner(10.0),
+                    Intent::Voice(name) => match crate::config::Voice::from_name(&name) {
+                        Some(v) => set_voice(&shared, v),
+                        None => caption(&shared, "voices: lynch cooper loglady gordon albert truman giant audrey plain".into()),
+                    },
+                    Intent::Watch(on) => {
+                        let v = on.unwrap_or(shared.paused.load(Ordering::Relaxed));
+                        shared.paused.store(!v, Ordering::Relaxed);
+                        caption(&shared, format!("watching the screen {}", if v { "on" } else { "off" }));
+                    }
+                    Intent::Do(task) => {
+                        shared.request_hwnd.store(shared.target_hwnd.load(Ordering::Relaxed), Ordering::Relaxed);
+                        *shared.act_request.lock().unwrap() = Some(task);
+                        self.act_hold = 3.0;
+                    }
+                    Intent::Chat(q) => {
+                        *shared.query.lock().unwrap() = Some(q);
+                        self.act_hold = 3.0;
+                    }
+                    Intent::Stop => {
+                        shared.act_stop.store(true, Ordering::Relaxed);
+                        start_studio(&shared, Intent::Stop);
+                    }
+                    i => start_studio(&shared, i),
                 }
             }
             // the options: loose words scattered on their own small strokes, no buttons
-            let words: [(&str, bool, &str); 10] = [
-                ("recreate", false, "listen to what's playing (45 s) and rebuild it in Ableton: start the song, then click"),
-                ("screen", watching, "watch the screen and describe it"),
-                ("act", acting_on, "act mode: Lookout does what you type; risky steps ask first"),
-                ("listen", listening, "live notes, tuner and key"),
-                ("chords", chords_on, "chord names"),
-                ("midi", midi_on, "send notes and chords to MIDI"),
-                ("jam", jam_on, "play along: a bass line on your tempo and chords (MIDI channel 3)"),
-                (current.name(), false, "change Lookout's voice"),
-                ("stop", false, "stop what Lookout is doing"),
-                ("×", false, "close the line (Esc)"),
+            let words: [(&str, bool, &str); 5] = [
+                ("recreate", false, "play a song, then click: Lookout listens for 45 s and rebuilds it in Ableton"),
+                ("jam", jam_on, "Lookout plays a bass line along with you, on your tempo and chords (MIDI channel 3)"),
+                ("help", false, "what you can ask for"),
+                ("stop", false, "stop Ableton and whatever Lookout is doing"),
+                ("×", false, "close (Esc)"),
             ];
-            let sizes = [16.0, 15.0, 13.5, 16.5, 14.0, 13.0, 16.0, 15.5, 13.5, 19.0];
-            let rise = [6.0, -13.0, 9.0, -5.0, 13.0, -11.0, 7.0, -6.0, -2.0, 10.0];
+            let sizes = [17.0, 16.0, 14.0, 14.5, 19.0];
+            let rise = [6.0, -9.0, 8.0, -4.0, 9.0];
             let x_start = in_x1 + 30.0;
             let avail = full.max.x - 26.0 - x_start;
             let lay = |scale: f32| -> Vec<std::sync::Arc<egui::Galley>> {
@@ -1275,23 +1127,16 @@ impl Overlay {
             }
             match clicked {
                 Some(0) => {
-                    caption(&shared, "recreate: start the song now".into());
-                    start_recreate(&shared, crate::recreate::Source::Playing(45.0), None);
                     shared.ask_open.store(false, Ordering::Relaxed);
+                    start_studio(&shared, crate::studio::Intent::Recreate(crate::recreate::Source::Playing(45.0), None));
                 }
-                Some(1) => shared.paused.store(watching, Ordering::Relaxed),
-                Some(2) => shared.act_mode.store(!acting_on, Ordering::Relaxed),
-                Some(3) => crate::live::toggle_listen(),
-                Some(4) => crate::chords::CHORDS_ON.store(!chords_on, Ordering::Relaxed),
-                Some(5) => crate::live::MIDI_SEND.store(!crate::live::MIDI_SEND.load(Ordering::Relaxed), Ordering::Relaxed),
-                Some(6) => crate::jam::set_on(!jam_on),
-                Some(7) => {
-                    let all = crate::config::Voice::ALL;
-                    let i = all.iter().position(|(_, v)| *v == current).unwrap_or(0);
-                    set_voice(&shared, all[(i + 1) % all.len()].1);
+                Some(1) => crate::jam::set_on(!jam_on),
+                Some(2) => caption(&shared, crate::studio::HELP.into()),
+                Some(3) => {
+                    shared.act_stop.store(true, Ordering::Relaxed);
+                    start_studio(&shared, crate::studio::Intent::Stop);
                 }
-                Some(8) => shared.act_stop.store(true, Ordering::Relaxed),
-                Some(9) => shared.ask_open.store(false, Ordering::Relaxed),
+                Some(4) => shared.ask_open.store(false, Ordering::Relaxed),
                 _ => {}
             }
             // what a word does, whispered underneath on its own thin stroke
@@ -1411,80 +1256,31 @@ impl eframe::App for Overlay {
                 draw_traces(&painter, &self.traces, t, strength * torch, torch, speed);
             }
             // (no neon frame round the screen: the fog and the glow mark the edge on their own)
-            // ---- one loose wash, top centre: tuner, studio line, words, status, panel, question
-            let v = crate::live::view().lock().unwrap().clone();
-            let listening = !v.input.is_empty();
+            // ---- the orb (tuner, beat, key at a glance), the one line below it, captions under that
             let (reading, at) = {
                 let g = self.shared.reading.lock().unwrap();
                 (g.0.clone(), g.1)
             };
             let age = at.elapsed().as_secs_f32();
             let fade = if age <= FADE_START { 1.0 } else { (1.0 - (age - FADE_START) / (FADE_END - FADE_START)).clamp(0.0, 1.0) };
-            let c = tuner_centre(screen);
-            let half = TUNER_W * 0.42;
-            let mut sections: Vec<Rect> = Vec::new();
-            let mut y = c.y - 32.0;
-            if listening {
-                // tuner and the chord / key line share one frame
-                let line = Rect::from_min_max(Pos2::new(c.x - half, y), Pos2::new(c.x + half, c.y + 92.0));
-                sections.push(line);
-                y = line.max.y;
-            }
-            let f = self.font;
-            let cap = (!reading.summary.is_empty() && fade > 0.0).then(|| painter.layout(reading.summary.clone(), FontId::proportional(f * 0.34), Color32::WHITE, 620.0));
-            let cap_rect = cap.as_ref().map(|g| {
-                Rect::from_min_size(Pos2::new(screen.min.x + 48.0, screen.max.y - 150.0 - g.size().y), g.size() + Vec2::new(28.0, 12.0))
-            });
-            let status = self.shared.status.lock().unwrap().clone();
-            let ms = *self.shared.latency_ms.lock().unwrap();
-            let active = !self.shared.paused.load(Ordering::Relaxed) || cap.is_some();
-            let mut sline = format!("Lookout  ·  {status}");
-            if ms > 0 {
-                sline.push_str(&format!("  {ms} ms"));
-            }
-            let chip = active.then(|| painter.layout_no_wrap(sline, FontId::proportional(f * 0.26), Color32::from_gray(215)));
-            let chip_rect = chip.as_ref().map(|g| {
-                Rect::from_min_size(Pos2::new(screen.min.x + 48.0, screen.max.y - 112.0), g.size() + Vec2::new(44.0, 10.0))
-            });
-            for r in [cap_rect, chip_rect].into_iter().flatten() {
-                sections.push(r);
-            }
-            self.panel_top = y + 40.0;
-            let panel_r = self.pill_rect;
+            let orb = draw_orb(&painter, screen, t, self.cursor, torch);
+            self.panel_top = orb.max.y + 6.0;
             if self.line_rect.is_positive() {
                 let veil = painter.with_clip_rect(self.line_rect.expand(110.0));
                 draw_mist_layers(&veil, screen, t, &self.mist, torch, 0.9);
             }
-            if panel_r.is_positive() {
-                sections.push(panel_r);
+            let f = self.font;
+            if !reading.summary.is_empty() && fade > 0.0 {
+                let g = painter.layout(reading.summary.clone(), FontId::proportional(f * 0.3), Color32::WHITE, 640.0);
+                let top = if self.line_rect.is_positive() { self.line_rect.max.y + 8.0 } else { orb.max.y + 14.0 };
+                let r = Rect::from_min_size(Pos2::new(screen.center().x - g.size().x / 2.0 - 14.0, top), g.size() + Vec2::new(28.0, 12.0));
+                cloud(&painter, r.expand(8.0), t, fade);
+                sgalley(&painter, Pos2::new(r.min.x + 14.0, r.min.y + 6.0), g, Color32::from_white_alpha((240.0 * fade) as u8));
+                let near = r.expand(40.0).contains(self.cursor);
+                let veil = painter.with_clip_rect(r.expand(30.0));
+                draw_mist_layers(&veil, screen, t, &self.mist, torch, if near { 0.2 } else { 0.55 });
             }
-            let _ = y;
             self.card_top = screen.min.y + screen.height() * 0.42;
-            if self.card_seen.is_positive() {
-                sections.push(self.card_seen.expand(10.0));
-            }
-            if !sections.is_empty() {
-                self.wash_rect = sections.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
-                for r in &sections {
-                    cloud(&painter, r.expand(8.0), t, 1.0);
-                }
-                // faint dotted lines tying the pieces into one wireframe
-                let tuner_bottom = Pos2::new(c.x, c.y + 98.0);
-                if panel_r.is_positive() && listening {
-                    connector(&painter, tuner_bottom, Pos2::new(panel_r.center().x, panel_r.min.y - 6.0), t);
-                }
-                if let Some(r) = cap_rect.or(chip_rect) {
-                    let from = if panel_r.is_positive() { Pos2::new(panel_r.min.x - 6.0, panel_r.center().y) } else if listening { Pos2::new(c.x - half - 6.0, c.y + 70.0) } else { r.right_top() };
-                    connector(&painter, from, r.right_top() + Vec2::new(6.0, -6.0), t);
-                }
-                if self.card_seen.is_positive() && panel_r.is_positive() {
-                    connector(&painter, Pos2::new(panel_r.center().x, panel_r.max.y + 6.0), Pos2::new(self.card_seen.center().x, self.card_seen.min.y - 16.0), t);
-                }
-            }
-            draw_tuner(&painter, screen, t, self.cursor);
-            if listening {
-                draw_studio_line(&painter, Rect::from_min_max(Pos2::new(c.x - half, c.y + 58.0), Pos2::new(c.x + half, c.y + 92.0)), &v);
-            }
             draw_highlights(&painter, ui.ctx().pixels_per_point(), t);
             if torch > 0.01 {
                 draw_torch(&painter, screen, t, torch);
@@ -1492,20 +1288,6 @@ impl eframe::App for Overlay {
             self.draw_detections(&painter, screen, &reading.detections, fade);
             self.draw_ai_cursor(&painter, &ctx, t);
             self.draw_confirm(&painter, screen, t);
-            if let (Some(g), Some(r)) = (cap, cap_rect) {
-                sgalley(&painter, Pos2::new(r.min.x + 14.0, r.min.y + 6.0), g, NAVY);
-            }
-            if let (Some(g), Some(r)) = (chip, chip_rect) {
-                let dot = if self.shared.busy.load(Ordering::Relaxed) { [170, 120, 255] } else { [90, 230, 200] };
-                painter.circle_filled(Pos2::new(r.min.x + 12.0, r.center().y), 4.0, col(dot, 0.5 + 0.5 * hum));
-                sgalley(&painter, Pos2::new(r.min.x + 26.0, r.min.y + 5.0), g, NAVY);
-            }
-            // the panels live in the mist too: it drifts over them, thinning where the pointer is
-            for r in &sections {
-                let near = r.expand(40.0).contains(self.cursor);
-                let veil = painter.with_clip_rect(r.expand(30.0));
-                draw_mist_layers(&veil, screen, t, &self.mist, torch, if near { 0.25 } else { 0.7 });
-            }
         });
         self.pill(&ctx, screen, t, acting);
         self.update_passthrough(&ctx);
@@ -1528,6 +1310,22 @@ mod tests {
             assert!((pt.p + pt.n * 5.0 - screen.center()).length() < (pt.p - screen.center()).length() + 1e-3);
         }
         assert!(path.windows(2).all(|w| w[1].s > w[0].s));
+    }
+
+    #[test]
+    fn the_orb_floats_near_the_top_and_breathes_gently() {
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1700.0, 1000.0));
+        for i in 0..200 {
+            let t = i as f32 * 0.37;
+            let c = orb_centre(screen, t);
+            assert!((c.x - 850.0).abs() <= 16.0 && c.y > 80.0 && c.y < 112.0);
+            let (p, _) = orb_pulse(t);
+            assert!((0.0..=1.0).contains(&p));
+        }
+        let ctx = egui::Context::default();
+        let painter = egui::Painter::new(ctx, egui::LayerId::background(), screen);
+        let area = draw_orb(&painter, screen, 1.0, Pos2::new(-1.0, -1.0), 0.5);
+        assert!(area.contains(orb_centre(screen, 1.0)));
     }
 
     #[test]

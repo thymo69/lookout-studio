@@ -210,3 +210,23 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - Live's playback stops before it records, so it doesn't hear itself.
   - Silence is reported with a hint to check the default output device.
 - Only one overlay runs at a time: a second copy exits, because two would fight over the hotkeys and Ableton's reply port.
+
+## Artist's companion (slimmed interface)
+
+- **One line.** Ctrl+Alt+K opens the only bar.
+  - Its hint cycles through things you can say ("make a lofi hiphop beat", "listen to this song and rebuild it", "make it darker", ...).
+  - It keeps five options: **recreate**, **jam**, **help**, **stop**, **×**.
+  - Everything else is plain words or a slash shortcut. The old screen / act / listen / chords / midi / voice options are gone: `/watch`, `/do TASK`, `/midi on|off` and `/voice NAME` still work.
+- **The orb** replaces the tuner band and the chord/key strip.
+  - It floats at the top centre, drifting slowly.
+  - It swells on every beat Lookout hears, more on the one, sending a ripple outward. With no beat it breathes slowly.
+  - Its colour goes from violet to gold as the note comes in tune, and its bright core leans toward sharp or flat.
+  - Hovering it (or asking "what note") shows the note, cents, chord, key and BPM.
+  - Captions appear under it; the bottom-left status chip is gone.
+- **One router** (`src/studio.rs`): every line from the input bar, and the `studio_say` MCP tool, goes through `studio::route`. It maps plain words and shortcuts to:
+  - sketch, change, arrange, check (report or fix);
+  - recreate, build-from-loop, jam;
+  - stop, tuner, help;
+  - screen tasks, voice, watch, MIDI.
+  - A line goes to the chat model only when none of these match. A change counts only if the producer actually understands it.
+- **Listening is on by default** (the default input; `--input loopback:default` for what the PC plays; `--no-listen` to turn it off), since the orb, tuner and jam all need it.

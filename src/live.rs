@@ -238,30 +238,9 @@ pub fn list_devices() -> String {
     out
 }
 
-/// Panel toggles: listen (pitch work on/off) and send MIDI.
+/// Pitch work on/off, and whether notes and chords go out as MIDI (`/midi on|off`).
 pub static LISTEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static MIDI_SEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// The stream when started from the panel (the CLI keeps its own).
-struct KeepStream(#[allow(dead_code)] cpal::Stream);
-unsafe impl Send for KeepStream {}
-static PANEL_STREAM: Mutex<Option<KeepStream>> = Mutex::new(None);
-
-/// Listen button: start the default input if nothing is listening yet, else pause/resume.
-pub fn toggle_listen() {
-    use std::sync::atomic::Ordering;
-    if view().lock().unwrap().input.is_empty() {
-        match start(None, None, 0.01) {
-            Ok(s) => {
-                *PANEL_STREAM.lock().unwrap() = Some(KeepStream(s));
-                LISTEN.store(true, Ordering::Relaxed);
-            }
-            Err(e) => eprintln!("listen: {e}"),
-        }
-    } else {
-        LISTEN.store(!LISTEN.load(Ordering::Relaxed), Ordering::Relaxed);
-    }
-}
-
 /// The MIDI port notes go to (shared with the chord lane).
 pub static MIDI: Mutex<Option<midir::MidiOutputConnection>> = Mutex::new(None);
 

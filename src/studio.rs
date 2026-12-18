@@ -1,0 +1,251 @@
+//! One place that turns what the artist types into what Lookout does. Ableton first: plain words
+//! reach the producer, the recreation, the mix check and the jam; slash commands stay as
+//! shortcuts; only what none of these understand goes to the chat model.
+
+use crate::producer::{self, Session, Style};
+use crate::recreate::{self, Source};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Intent {
+    /// a new beat or song in Live
+    Sketch(String),
+    /// change the last one: "darker", "swap the piano for a pad"
+    Change(String),
+    /// lay the last one out as a whole song
+    Arrange,
+    /// listen to the mix; fix = move the faders
+    Check { fix: bool, parts: bool },
+    /// listen to a track and rebuild it in Live
+    Recreate(Source, Option<Style>),
+    /// build around the loop you've been playing
+    FromLoop(String),
+    /// the play-along bass: "on", "off", a style
+    Jam(String),
+    /// stop Live and anything Lookout is doing
+    Stop,
+    /// show the note for a while
+    Tuner,
+    Help,
+    /// screen tasks, only on request: "/do open calculator"
+    Do(String),
+    Voice(String),
+    /// watch the screen: on, off, or toggle
+    Watch(Option<bool>),
+    /// send notes and chords to MIDI: on, off, or toggle
+    Midi(Option<bool>),
+    /// anything else goes to the chat model
+    Chat(String),
+}
+
+pub const HELP: &str = "say it in plain words:\n\
+  make a lofi hiphop beat · produce a dark techno track at 130 bpm\n\
+  make it darker · swap the piano for a pad · more reverb on the chords\n\
+  turn it into a song · check the mix · fix the mix\n\
+  listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
+  build on what I'm playing · jam with me · stop jamming · what note is this · stop";
+
+fn on_off(rest: &str) -> Option<bool> {
+    match rest.trim() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// What a line means. `has_session` says a sketch exists to change, arrange or check.
+pub fn route(q: &str, has_session: bool) -> Intent {
+    let q = q.trim();
+    let l = q.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
+    // the shortcuts
+    if let Some(r) = l.strip_prefix('/') {
+        let (cmd, rest) = r.split_once(' ').unwrap_or((r, ""));
+        let orig_rest = q[1 + cmd.len()..].trim().to_string();
+        return match cmd {
+            "sketch" | "produce" | "beat" => Intent::Sketch(orig_rest),
+            "change" => Intent::Change(orig_rest),
+            "make" if rest.starts_with("it") => Intent::Change(format!("make {orig_rest}")),
+            "arrange" | "song" => Intent::Arrange,
+            "check" => Intent::Check { fix: !(rest.contains("only") || rest.contains("report")), parts: !rest.contains("quick") },
+            "recreate" => {
+                let words: Vec<&str> = orig_rest.split_whitespace().collect();
+                let style = words.last().and_then(|w| Style::parse(w));
+                let what = if style.is_some() { words[..words.len() - 1].join(" ") } else { words.join(" ") };
+                let src = match what.parse::<f32>() {
+                    Ok(secs) => Source::Playing(secs),
+                    Err(_) if !what.is_empty() => Source::File(what.trim_matches('"').to_string()),
+                    Err(_) => Source::Playing(45.0),
+                };
+                Intent::Recreate(src, style)
+            }
+            "listen" | "loop" => Intent::FromLoop(rest.to_string()),
+            "jam" => Intent::Jam(rest.to_string()),
+            "stop" => Intent::Stop,
+            "tuner" => Intent::Tuner,
+            "help" | "?" => Intent::Help,
+            "do" => Intent::Do(orig_rest),
+            "voice" => Intent::Voice(rest.to_string()),
+            "watch" | "screen" => Intent::Watch(on_off(rest)),
+            "midi" => Intent::Midi(on_off(rest)),
+            _ => Intent::Help,
+        };
+    }
+    // plain words, most specific first
+    if l == "stop" || l == "stop it" || l == "stop playing" || l == "stop everything" {
+        return Intent::Stop;
+    }
+    if l == "help" || has(&["what can you do", "what can i say", "how do i use"]) {
+        return Intent::Help;
+    }
+    if crate::overlay::is_tuner_ask(&l) {
+        return Intent::Tuner;
+    }
+    if let Some((src, style)) = recreate::intent(q) {
+        return Intent::Recreate(src, style);
+    }
+    if has(&["jam with me", "play along", "jam along"]) || l == "jam" || l == "jam on" {
+        return Intent::Jam("on".into());
+    }
+    if has(&["stop jamming", "stop the jam", "jam off"]) {
+        return Intent::Jam("off".into());
+    }
+    if has(&["what i'm playing", "what im playing", "what i am playing", "my loop", "this loop", "what i played"]) && has(&["build", "make", "produce", "turn", "write"]) {
+        return Intent::FromLoop(l.clone());
+    }
+    if has_session && has(&["check the mix", "check my mix", "check mix", "mix check", "how does the mix", "how's the mix", "hows the mix", "listen to the mix"]) {
+        return Intent::Check { fix: false, parts: true };
+    }
+    if has_session && has(&["fix the mix", "fix my mix", "balance the mix", "mix it"]) {
+        return Intent::Check { fix: true, parts: true };
+    }
+    if has_session && has(&["into a song", "into a full song", "arrange", "full song", "whole song", "lay it out", "song structure", "make it a song"]) {
+        return Intent::Arrange;
+    }
+    if producer::wants_sketch(q) {
+        return Intent::Sketch(q.to_string());
+    }
+    // a change the producer understands: only if it does, so questions still reach the chat
+    if has_session {
+        if let Some(mut sess) = Session::load() {
+            if !producer::revise(&mut sess, q).is_empty() {
+                return Intent::Change(q.to_string());
+            }
+        }
+    }
+    Intent::Chat(q.to_string())
+}
+
+/// Do a studio intent, telling `say` how it goes; returns the last word. Blocking: run it on
+/// its own thread. Intents that belong to the overlay (chat, screen, voice, tuner) return None.
+pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
+    let no_sketch = || "no sketch yet: ask for a beat first (\"make a lofi beat\")".to_string();
+    let r = match i {
+        Intent::Sketch(req) => {
+            say(format!("sketching: {}", if req.is_empty() { "lofi in A minor" } else { &req }));
+            let sess = Session::new(producer::parse_request(&req), 0);
+            producer::build(&sess, true, true).map(|r| {
+                sess.save();
+                r
+            })
+        }
+        Intent::Change(req) => {
+            let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
+            let did = producer::revise(&mut sess, &req);
+            if did.is_empty() {
+                return Some("try: darker, busier, swap the piano for a pad, louder drums, more reverb, make a chorus".into());
+            }
+            say(format!("changing: {}", did.join(", ")));
+            producer::build(&sess, true, true).map(|r| {
+                sess.save();
+                format!("{}\n{r}", did.join(", "))
+            })
+        }
+        Intent::Arrange => {
+            let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
+            say("arranging: building each section, then laying out the song".into());
+            producer::arrange(&mut sess, true).map(|r| {
+                sess.save();
+                r
+            })
+        }
+        Intent::Check { fix, parts } => {
+            let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
+            say("listening to the mix…".into());
+            let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
+            crate::mixcheck::check(&mut sess, &device, 0.0, fix, 2, parts)
+        }
+        Intent::Recreate(src, style) => recreate::run(src, style, say),
+        Intent::FromLoop(req) => {
+            let Some(h) = crate::jam::heard_song().lock().unwrap().clone() else {
+                return Some("nothing heard yet: play your loop twice through, then ask again".into());
+            };
+            if !h.looped && !req.contains("now") {
+                return Some(format!("still learning the loop ({}): keep playing, or say \"now\"", h.chords.join(" ")));
+            }
+            say(format!("heard {} at {:.0} BPM, building", h.chords.join(" "), h.bpm));
+            let key = crate::live::view().lock().unwrap().key.clone();
+            let spec = producer::spec_from_heard(&h.chords, h.bpm, key.as_deref(), Style::parse(&req), None, req.contains("lead") || req.contains("melod"));
+            let sess = Session::new(spec, 0);
+            producer::build(&sess, true, true).map(|r| {
+                sess.save();
+                r
+            })
+        }
+        Intent::Jam(a) => return Some(crate::jam::command(&a)),
+        Intent::Stop => {
+            crate::jam::set_on(false);
+            if let Ok(d) = crate::osc::Daw::connect() {
+                let _ = d.send("/live/song/stop_playing", &[]);
+                let _ = d.send("/live/song/stop_all_clips", &[]);
+            }
+            return Some("stopped".into());
+        }
+        Intent::Help => return Some(HELP.into()),
+        Intent::Midi(on) => {
+            use std::sync::atomic::Ordering;
+            let v = on.unwrap_or(!crate::live::MIDI_SEND.load(Ordering::Relaxed));
+            crate::live::MIDI_SEND.store(v, Ordering::Relaxed);
+            return Some(format!("MIDI out {}", if v { "on" } else { "off" }));
+        }
+        Intent::Tuner | Intent::Do(_) | Intent::Voice(_) | Intent::Watch(_) | Intent::Chat(_) => return None,
+    };
+    Some(r.unwrap_or_else(|e| e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_words_find_the_studio() {
+        let r = |q: &str| route(q, true);
+        assert!(matches!(r("make a lofi hiphop beat in ableton"), Intent::Sketch(_)));
+        assert!(matches!(r("listen to this track and make a jam in ableton"), Intent::Recreate(Source::Playing(_), None)));
+        assert!(matches!(r("remake C:\\music\\a.mp3 as jungle"), Intent::Recreate(Source::File(_), Some(Style::Jungle))));
+        assert_eq!(r("check the mix"), Intent::Check { fix: false, parts: true });
+        assert_eq!(r("fix the mix"), Intent::Check { fix: true, parts: true });
+        assert_eq!(r("turn it into a song"), Intent::Arrange);
+        assert_eq!(r("jam with me"), Intent::Jam("on".into()));
+        assert_eq!(r("stop jamming"), Intent::Jam("off".into()));
+        assert_eq!(r("stop"), Intent::Stop);
+        assert_eq!(r("what note is this"), Intent::Tuner);
+        assert_eq!(r("what can you do"), Intent::Help);
+        assert!(matches!(r("build something on what I'm playing"), Intent::FromLoop(_)));
+        // without a sketch there is nothing to check or arrange
+        assert!(matches!(route("check the mix", false), Intent::Chat(_)));
+        assert!(matches!(route("who painted the mona lisa", false), Intent::Chat(_)));
+    }
+
+    #[test]
+    fn shortcuts_still_work() {
+        let r = |q: &str| route(q, false);
+        assert_eq!(r("/sketch house in F"), Intent::Sketch("house in F".into()));
+        assert_eq!(r("/make it darker"), Intent::Change("make it darker".into()));
+        assert_eq!(r("/check only"), Intent::Check { fix: false, parts: true });
+        assert_eq!(r("/recreate 60 industrial"), Intent::Recreate(Source::Playing(60.0), Some(Style::Industrial)));
+        assert_eq!(r("/do open calculator"), Intent::Do("open calculator".into()));
+        assert_eq!(r("/midi off"), Intent::Midi(Some(false)));
+        assert_eq!(r("/watch"), Intent::Watch(None));
+        assert_eq!(r("/nonsense"), Intent::Help);
+    }
+}
