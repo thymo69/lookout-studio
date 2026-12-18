@@ -123,8 +123,39 @@ pub fn tidy(parts: &mut [(&'static str, Vec<Note>)]) {
     *c = out;
 }
 
-/// A chord name for each bar, weighing every bass and melody note by how long it sounds there.
-pub fn bar_chords(parts: &[(&'static str, Vec<Note>)], bars: usize) -> Vec<String> {
+/// Is pitch class `pc` in the key? Minor allows the raised 7th (the major V chord).
+pub fn in_key(pc: u8, root: u8, minor: bool) -> bool {
+    let i = (pc + 12 - root % 12) % 12;
+    if minor { [0, 2, 3, 5, 7, 8, 10, 11].contains(&i) } else { [0, 2, 4, 5, 7, 9, 11].contains(&i) }
+}
+
+/// One bar's chord: a major or minor triad, and the bass note when it isn't the root.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarChord {
+    pub root: u8,
+    pub minor: bool,
+    pub bass: Option<u8>,
+}
+
+impl BarChord {
+    pub fn tones(&self) -> [u8; 3] {
+        [self.root, (self.root + if self.minor { 3 } else { 4 }) % 12, (self.root + 7) % 12]
+    }
+    pub fn name(&self) -> String {
+        let t = self.tones();
+        let mut notes = vec![60 + t[0], 60 + t[0] + if self.minor { 3 } else { 4 }, 67 + t[0]];
+        if let Some(b) = self.bass {
+            notes.insert(0, 36 + b);
+        }
+        crate::chords::name_chord(&notes).unwrap_or_else(|| "·".into())
+    }
+}
+
+/// The chord of each bar, from every bass and melody note weighted by how long it sounds there.
+/// With the song's key known, a chord that leaves the key needs clearly stronger evidence: in a
+/// D major song a C natural heard faintly over an A chord doesn't turn it into A minor, while a
+/// real C major chord (with the bass on C) still reads as C.
+pub fn bar_triads(parts: &[(&'static str, Vec<Note>)], bars: usize, key: Option<(u8, bool)>) -> Vec<Option<BarChord>> {
     (0..bars)
         .map(|bar| {
             let (a, b) = (bar as f32 * 4.0, bar as f32 * 4.0 + 4.0);
@@ -143,29 +174,110 @@ pub fn bar_chords(parts: &[(&'static str, Vec<Note>)], bars: usize) -> Vec<Strin
                 }
             }
             if w.iter().all(|x| *x <= 0.0) {
-                return "·".into();
+                return None;
             }
-            // the major or minor triad that the notes fit best; the bass note counts extra as the root
+            let total: f32 = w.iter().sum();
             let bass_pc = low.map(|l| (l.0 % 12) as usize);
             let mut best = (f32::MIN, 0usize, false);
             for r in 0..12 {
                 for minor in [false, true] {
                     let third = (r + if minor { 3 } else { 4 }) % 12;
                     let fifth = (r + 7) % 12;
-                    let fit = w[r] + w[third] + 0.8 * w[fifth] - 0.5 * (0..12).filter(|i| ![r, third, fifth].contains(i)).map(|i| w[i]).sum::<f32>() / 3.0 + if bass_pc == Some(r) { 1.0 } else { 0.0 };
+                    let mut fit = w[r] + w[third] + 0.8 * w[fifth] - 0.5 * (0..12).filter(|i| ![r, third, fifth].contains(i)).map(|i| w[i]).sum::<f32>() / 3.0;
+                    if bass_pc == Some(r) {
+                        fit += 0.25 * total;
+                    }
+                    if let Some((k, km)) = key {
+                        // each tone outside the key costs a share of the bar's notes
+                        fit -= [r, third, fifth].iter().filter(|t| !in_key(**t as u8, k, km)).count() as f32 * 0.12 * total;
+                    }
                     if fit > best.0 {
                         best = (fit, r, minor);
                     }
                 }
             }
-            let (r, minor) = (best.1 as u8, best.2);
-            let mut notes = vec![60 + r, 60 + r + if minor { 3 } else { 4 }, 67 + r];
-            if let Some(b) = bass_pc.filter(|b| *b as u8 != r && [notes[1] % 12, notes[2] % 12].contains(&(*b as u8))) {
-                notes.insert(0, 36 + b as u8); // an inversion when the bass sits on the 3rd or 5th
-            }
-            crate::chords::name_chord(&notes).unwrap_or_else(|| "·".into())
+            let c = BarChord { root: best.1 as u8, minor: best.2, bass: None };
+            let t = c.tones();
+            let bass = bass_pc.map(|b| b as u8).filter(|b| *b != t[0] && t[1..].contains(b)); // inversion: bass on the 3rd or 5th
+            Some(BarChord { bass, ..c })
         })
         .collect()
+}
+
+/// Chord names per bar (· where nothing plays).
+pub fn bar_chords(parts: &[(&'static str, Vec<Note>)], bars: usize, key: Option<(u8, bool)>) -> Vec<String> {
+    bar_triads(parts, bars, key).iter().map(|c| c.map(|c| c.name()).unwrap_or_else(|| "·".into())).collect()
+}
+
+/// Chord-part notes outside both the key and their bar's chord were misheard (bleed, a sung
+/// note, a harmonic): move each to the nearest tone of the bar's chord. Notes in the key stay,
+/// so 7ths and sus notes survive.
+pub fn snap_chords(parts: &mut [(&'static str, Vec<Note>)], triads: &[Option<BarChord>], key: (u8, bool)) -> usize {
+    let Some(ci) = parts.iter().position(|p| p.0 == "chords") else { return 0 };
+    let mut moved = 0;
+    for n in parts[ci].1.iter_mut() {
+        let Some(Some(c)) = triads.get((n.start / 4.0) as usize) else { continue };
+        let pc = n.pitch % 12;
+        let t = c.tones();
+        if t.contains(&pc) || in_key(pc, key.0, key.1) {
+            continue;
+        }
+        let d = |x: u8| { let up = (x + 12 - pc) % 12; if up <= 6 { up as i32 } else { up as i32 - 12 } };
+        let step = t.iter().map(|x| d(*x)).min_by_key(|v| (v.abs(), *v > 0)).unwrap();
+        n.pitch = (n.pitch as i32 + step).clamp(0, 127) as u8;
+        moved += 1;
+    }
+    // a chord hit with no third (power chords, or the third lost in the mix) is ambiguous
+    // between major and minor: give it the third of its bar's chord, close to the notes heard
+    let c = &mut parts[ci].1;
+    c.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap().then(a.pitch.cmp(&b.pitch)));
+    let mut add = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let j = (i..c.len()).find(|j| (c[*j].start - c[i].start).abs() > 0.05).unwrap_or(c.len());
+        let g = &c[i..j];
+        if let Some(Some(ch)) = triads.get((g[0].start / 4.0) as usize) {
+            let third = ch.tones()[1];
+            if g.len() >= 2 && in_key(third, key.0, key.1) && !g.iter().any(|n| n.pitch % 12 == third) {
+                let centre = g.iter().map(|n| n.pitch as i32).sum::<i32>() / g.len() as i32;
+                let p = (0..11).map(|o| o * 12 + third as i32).min_by_key(|p| (p - centre).abs()).unwrap();
+                let lead = g.iter().max_by_key(|n| n.vel).unwrap();
+                add.push(Note { pitch: p.clamp(48, 84) as u8, start: lead.start, dur: g.iter().map(|n| n.dur).fold(0.0, f32::max), vel: (lead.vel as f32 * 0.85) as u8 });
+            }
+        }
+        i = j;
+    }
+    // mostly single notes (a sparse or lost chord part): hold each bar's chord under them, so the
+    // harmony the bass and melody imply is actually heard
+    let mut groups = 0;
+    let mut multi = 0;
+    let mut i = 0;
+    while i < c.len() {
+        let j = (i..c.len()).find(|j| (c[*j].start - c[i].start).abs() > 0.05).unwrap_or(c.len());
+        groups += 1;
+        if j - i >= 2 {
+            multi += 1;
+        }
+        i = j;
+    }
+    if groups > 0 && multi * 10 < groups * 3 {
+        for (bar, ch) in triads.iter().enumerate() {
+            let Some(ch) = ch else { continue };
+            let t = ch.tones();
+            let root = 48 + t[0] as i32 + if t[0] < 5 { 12 } else { 0 }; // C3..E4
+            let mut pad = vec![root, root + 7];
+            if in_key(t[1], key.0, key.1) {
+                pad.push(root + if ch.minor { 3 } else { 4 });
+            }
+            for p in pad {
+                add.push(Note { pitch: p as u8, start: bar as f32 * 4.0, dur: 3.9, vel: 62 });
+            }
+        }
+    }
+    c.extend(add);
+    c.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap().then(a.pitch.cmp(&b.pitch)));
+    c.dedup_by(|a, b| a.pitch == b.pitch && (a.start - b.start).abs() < 0.01);
+    moved
 }
 
 /// A style for the sounds when none is asked for: from tempo and key.
@@ -397,7 +509,12 @@ fn heard_from(clip: &AudioClip, t: &TempoEstimate, swing: Option<f32>, d: &DrumT
         minor,
         key_name,
         bars,
-        chords: bar_chords(&parts, bars),
+        chords: {
+            let key = (root % 12, minor);
+            let triads = bar_triads(&parts, bars, Some(key));
+            snap_chords(&mut parts, &triads, key);
+            bar_chords(&parts, bars, Some(key))
+        },
         isolated: false,
         parts,
     }
@@ -571,7 +688,28 @@ mod tests {
             ("chords", vec![n(60, 0.0, 4.0), n(64, 0.0, 4.0), n(60, 4.0, 4.0), n(65, 4.0, 4.0)]),
             ("lead", vec![n(76, 0.0, 2.0), n(69, 4.0, 4.0)]),
         ];
-        assert_eq!(bar_chords(&parts, 2), vec!["Am", "F"]);
+        assert_eq!(bar_chords(&parts, 2, None), vec!["Am", "F"]);
+        assert_eq!(bar_chords(&parts, 2, Some((9, true))), vec!["Am", "F"]);
+    }
+
+    #[test]
+    fn the_key_keeps_a_major_chord_major() {
+        let n = |pitch: u8, start: f32, dur: f32| Note { pitch, start, dur, vel: 100 };
+        // D major song, an A bar: A in the bass, E and a faint C# held, a stray C natural sung over it
+        let mut parts = vec![
+            ("drums", vec![]),
+            ("bass", vec![n(45, 0.0, 4.0), n(36, 4.0, 4.0)]),
+            ("chords", vec![n(64, 0.0, 4.0), n(61, 0.0, 1.0), n(60, 1.0, 1.5), n(67, 4.0, 4.0), n(64, 4.0, 4.0), n(60, 4.0, 4.0)]),
+            ("lead", vec![n(69, 0.0, 2.0)]),
+        ];
+        assert_eq!(bar_chords(&parts, 2, None)[0], "Am");
+        let key = (2, false);
+        let t = bar_triads(&parts, 2, Some(key));
+        assert_eq!(bar_chords(&parts, 2, Some(key)), vec!["A", "C"], "a real C chord with C in the bass stays");
+        assert_eq!(snap_chords(&mut parts, &t, key), 1);
+        // the C bar (C and G heard, no E) gets its third
+        assert!(parts[2].1.iter().any(|x| x.pitch % 12 == 4 && x.start == 4.0));
+        assert!(parts[2].1.iter().any(|x| x.pitch == 61 && x.start == 1.0), "the stray C natural moves up to C#");
     }
 
     #[test]
@@ -740,6 +878,15 @@ mod tests {
             println!("{p}: {} notes, first {:?}", n.len(), n.iter().take(4).map(|x| (x.pitch, x.start)).collect::<Vec<_>>());
         }
         println!("chords: {}", summary_chords(&h.chords));
+        const PC: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        for (p, notes) in h.parts.iter().skip(1) {
+            let mut w = [0f32; 12];
+            for n in notes { w[(n.pitch % 12) as usize] += n.dur; }
+            let tot: f32 = w.iter().sum();
+            let mut v: Vec<(usize, f32)> = (0..12).map(|i| (i, w[i] / tot.max(1e-6))).collect();
+            v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            println!("{p} pitch classes by time: {}", v.iter().filter(|x| x.1 > 0.02).map(|(i, f)| format!("{}{} {:.0}%", PC[*i], if in_key(*i as u8, h.root, h.minor) { "" } else { "*" }, f * 100.0)).collect::<Vec<_>>().join(", "));
+        }
         let mut hist = std::collections::BTreeMap::new();
         for n in &h.parts[3].1 { *hist.entry(n.pitch / 12).or_insert(0) += 1; }
         println!("lead notes per octave (C-octave number): {hist:?}");

@@ -198,3 +198,9 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
     - chords are named by the best-fitting triad, with the bass note weighted;
     - only a four-on-the-floor kick makes the style guess dance music.
 - `LOOKOUT_RECORD_SAVE=path.wav` keeps a copy of a live recording; `RECREATE_DEBUG=1` prints the drum split.
+- Chords know the key:
+  - a chord that leaves the key needs clearly stronger evidence, so a stray C natural over an A bar in D major no longer reads as Am, while a real C chord with C in the bass still does;
+  - chord-part notes outside both the key and their bar's chord snap to the nearest chord tone;
+  - two-note hits with no third (power chords) get the in-key third;
+  - a mostly single-note chord part gets each bar's chord held underneath.
+- Checked by listening back to the recreation itself. The live-recorded song first re-read as A minor (no thirds in the parts); after these fixes it re-reads as the original: 130 BPM, D major, G – C – D – A.
