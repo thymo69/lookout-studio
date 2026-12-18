@@ -582,6 +582,19 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         let f = k as f32 / 5.0;
         painter.circle_filled(hi, r * 0.28 * f, Color32::from_white_alpha((14.0 * (1.0 - f) * presence + 2.0) as u8));
     }
+    // the tuning scale: the orb as a 4D sphere lit from a turning hyper-axis. Sharp casts a gold
+    // antishadow over the right limb, flat a black shadow over the left; each crescent grows
+    // with the distance from pitch, and both thin to hairlines when you're in tune.
+    if heard > 0.01 {
+        let sharp = (cents / 50.0).clamp(0.0, 1.0);
+        let flat = (-cents / 50.0).clamp(0.0, 1.0);
+        // the hidden w-axis turns slowly: the light's axis tilts and the terminators breathe
+        let tilt = 0.32 * (t * 0.23).sin() * (t * 0.11).cos();
+        let breathe = 0.88 + 0.12 * (t * 0.4).cos();
+        let gold = [255, 196, 84];
+        orb_crescent(painter, c, r * 0.98, tilt, (0.07 + 0.6 * sharp) * breathe, col(gold, (0.30 + 0.55 * sharp) * heard * presence));
+        orb_crescent(painter, c, r * 0.98, std::f32::consts::PI + tilt, (0.07 + 0.6 * flat) * breathe, Color32::from_black_alpha(((0.35 + 0.55 * flat) * heard * presence * 255.0) as u8));
+    }
     // the core: leans right when sharp, left when flat; brighter in tune
     let core = c + Vec2::new(cents / 50.0 * r * 0.45, -r * 0.12);
     for k in (1..=8).rev() {
@@ -629,6 +642,29 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         stext(painter, c + Vec2::new(-r * 1.9, 0.0), egui::Align2::RIGHT_CENTER, bits.join("  ·  "), FontId::proportional(15.0), soft);
     }
     area
+}
+
+/// A lit crescent on a sphere of radius `r`: the limb facing `dir` (radians) down to a terminator
+/// ellipse, `w` = 0..1 of the way across. Solid at the limb, fading towards the terminator.
+fn orb_crescent(painter: &egui::Painter, c: Pos2, r: f32, dir: f32, w: f32, colour: Color32) {
+    let d = Vec2::new(dir.cos(), dir.sin());
+    let n = Vec2::new(-d.y, d.x);
+    let k = 1.0 - 2.0 * w.clamp(0.0, 1.0);
+    let clear = Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    let steps = 40;
+    for i in 0..=steps {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / steps as f32;
+        let (x, y) = (a.cos(), a.sin());
+        mesh.colored_vertex(c + (d * x + n * y) * r, colour);
+        mesh.colored_vertex(c + (d * x * k + n * y) * r, clear);
+        if i > 0 {
+            let b = (2 * i) as u32;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b + 1, b);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// "tuner", "/tuner", "what note", "which note am I playing": show the note for a while.
