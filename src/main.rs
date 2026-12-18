@@ -28,6 +28,7 @@ mod recreate;
 mod sky;
 mod studio;
 mod tray;
+mod bands;
 mod model;
 mod overlay;
 mod uia;

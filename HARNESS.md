@@ -293,3 +293,11 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   last, pushes the mist outward and streaks it along the wind. Louder sound blows harder.
   Lookout passes seconds-since-the-beat (`smoke::set_beat`) from `jam::view()`.
 - The old grain and the heavy edge darkening are gone; only a faint shadow remains.
+
+## The orb, lower, and its lights as parts of the music
+
+- The orb floats lower now (`ORB_Y` = 150 points from the top); the line follows it.
+- `bands.rs`: 18 band-pass filters, log-spaced from about 35 Hz to 14 kHz, each with its own
+  auto-gain and a silence gate. Each of the 18 lights around the orb is one band: sub and kick
+  nearest the orb, then bass, the body of the chords, voices and leads, snares, hats and air at
+  the arm tips (the two arms take alternate bands). Low parts glow deeper violet, high ones paler.

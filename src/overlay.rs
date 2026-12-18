@@ -452,8 +452,11 @@ pub fn address_tuner(secs: f32) {
 }
 
 /// Where the orb floats: top centre, drifting slowly on a wide figure-eight.
+/// How far below the top of the screen the orb floats (points).
+pub const ORB_Y: f32 = 150.0;
+
 pub fn orb_centre(screen: Rect, t: f32) -> Pos2 {
-    Pos2::new(screen.center().x + 16.0 * (t * 0.11).sin(), screen.min.y + 96.0 + 9.0 * (t * 0.17).sin() * (t * 0.07).cos())
+    Pos2::new(screen.center().x + 16.0 * (t * 0.11).sin(), screen.min.y + ORB_Y + 9.0 * (t * 0.17).sin() * (t * 0.07).cos())
 }
 pub const ORB_R: f32 = 26.0;
 
@@ -587,6 +590,10 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
     let sharp = off >= 0.0;
     let per_arm = 9;
     let mut arms: [Vec<Pos2>; 2] = [Vec::new(), Vec::new()];
+    // each light is a part of the music: the spectrum spirals out from the orb, sub and kick
+    // nearest, then bass, the body of the chords, voices and leads, snares, and hats and air at
+    // the tips; the two arms take alternate bands, so both arms run low to high
+    let parts = crate::bands::levels();
     for i in 0..per_arm * 2 {
         let arm = i % 2;
         let k = i / 2;
@@ -616,12 +623,15 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
         p += d * r * 0.5 * e * (1.0 - 0.4 * frac);
         arms[arm].push(p);
         let shimmer = 0.6 + 0.4 * (t * 2.3 + h * 9.0).sin();
-        let react = (0.15 + 0.85 * level) * shimmer + 0.45 * pulse;
+        let part = parts[(k * 2 + arm).min(crate::bands::N - 1)];
+        let react = (0.08 + 0.25 * level) * shimmer + 1.1 * part + 0.2 * pulse;
         let size = r * (0.10 + 0.08 * h) * (1.0 + 0.7 * react) * (1.0 - 0.3 * frac) * depth;
         let side = ((p - c).normalized().dot(d)).max(0.0);
         let lit = e * side;
-        let alpha = (0.10 + 0.32 * react).min(0.45) * (1.0 - 0.35 * frac) * depth.powf(1.5).min(1.1);
-        let base = mix([176, 150, 236], [220, 200, 255], h);
+        let alpha = (0.08 + 0.36 * react).min(0.55) * (1.0 - 0.3 * frac) * depth.powf(1.5).min(1.1);
+        // low parts glow a deeper violet, high parts a paler, cooler lilac; a lit part warms white
+        let base = mix(mix([150, 110, 230], [200, 210, 255], frac), [220, 200, 255], h * 0.3);
+        let base = mix(base, [250, 244, 255], 0.5 * part);
         let hue = if sharp { mix(base, [255, 196, 84], lit) } else { mix(base, [40, 30, 60], lit) };
         // a glow, not a point: many faint layers, widest first, so the light has no edge and
         // only gathers towards the middle
@@ -1349,7 +1359,7 @@ impl eframe::App for Overlay {
             let orb = draw_orb(&painter, screen, t, self.cursor, torch);
             self.orb_rect = orb;
             // the line sits just under the orb's lowest reach, so it doesn't follow its drift
-            self.panel_top = screen.min.y + 105.0 + ORB_R * 1.32 * 1.5 + 4.0;
+            self.panel_top = screen.min.y + ORB_Y + 9.0 + ORB_R * 1.32 * 1.5 + 4.0;
             if self.line_rect.is_positive() {
                 self.draw_line(&painter, t);
             }
@@ -1403,7 +1413,7 @@ mod tests {
         for i in 0..200 {
             let t = i as f32 * 0.37;
             let c = orb_centre(screen, t);
-            assert!((c.x - 850.0).abs() <= 16.0 && c.y > 80.0 && c.y < 112.0);
+            assert!((c.x - 850.0).abs() <= 16.0 && (c.y - ORB_Y).abs() <= 9.0);
             let (p, _) = orb_pulse(t);
             assert!((0.0..=1.0).contains(&p));
         }

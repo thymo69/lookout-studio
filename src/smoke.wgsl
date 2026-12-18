@@ -88,7 +88,7 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // wind from the orb: each beat is a gust that leaves the orb (top centre) and travels out
         // across the screen, so it reaches the near border first and the far corners last; the
         // louder the sound, the stronger it blows
-        let orb = vec2<f32>(sz.x * 0.5, 96.0);
+        let orb = vec2<f32>(sz.x * 0.5, 150.0); // keep in step with ORB_Y
         let away = pt - orb;
         let dist = length(away);
         let dir = away / max(dist, 1.0);

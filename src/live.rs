@@ -318,6 +318,7 @@ pub fn start(input: Option<String>, midi: Option<String>, gate: f32) -> anyhow::
         if LISTEN.load(std::sync::atomic::Ordering::Relaxed) {
             crate::chords::feed(&mono, sr);
             crate::jam::feed(&mono, sr);
+            crate::bands::feed(&mono, sr);
         }
         for frame in data.chunks(ch) {
             ring.push(frame.iter().sum::<f32>() / ch as f32);
