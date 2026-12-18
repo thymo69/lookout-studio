@@ -567,7 +567,9 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
     for i in 0..n {
         let a = i as f32 / n as f32 * std::f32::consts::TAU;
         let wob = 1.0 + 0.022 * (a * 3.0 + t * 1.3).sin() + 0.015 * (a * 5.0 - t * 0.9).sin() + 0.02 * busy * (a * 9.0 + t * 4.0).sin();
-        rim.push(c + Vec2::new(a.cos(), a.sin()) * r * wob);
+        // gravity: the body stretches towards the side it's off to (a teardrop when far off)
+        let pull = 1.0 + 0.22 * (cents / 50.0).abs() * heard * (a - if cents >= 0.0 { 0.0 } else { std::f32::consts::PI }).cos().max(0.0).powi(2);
+        rim.push(c + Vec2::new(a.cos(), a.sin()) * r * wob * pull);
     }
     painter.add(egui::Shape::convex_polygon(rim.clone(), col(hue, 0.10 * presence), Stroke::NONE));
     // light filling the sphere from the middle, so the edge glows away instead of being drawn
@@ -582,18 +584,12 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         let f = k as f32 / 5.0;
         painter.circle_filled(hi, r * 0.28 * f, Color32::from_white_alpha((14.0 * (1.0 - f) * presence + 2.0) as u8));
     }
-    // the tuning scale: the orb as a 4D sphere lit from a turning hyper-axis. Sharp casts a gold
-    // antishadow over the right limb, flat a black shadow over the left; each crescent grows
-    // with the distance from pitch, and both thin to hairlines when you're in tune.
+    // the tuning scale: the orb as a gravitational lens. In tune, an Einstein ring sits perfectly
+    // round. Off pitch, the mass shifts: the ring shears into lensed arcs pulled to one side, an
+    // anamorphic glare streaks through, and flare ghosts slide out along the axis. Sharp glares
+    // gold; flat sinks into a black well.
     if heard > 0.01 {
-        let sharp = (cents / 50.0).clamp(0.0, 1.0);
-        let flat = (-cents / 50.0).clamp(0.0, 1.0);
-        // the hidden w-axis turns slowly: the light's axis tilts and the terminators breathe
-        let tilt = 0.32 * (t * 0.23).sin() * (t * 0.11).cos();
-        let breathe = 0.88 + 0.12 * (t * 0.4).cos();
-        let gold = [255, 196, 84];
-        orb_crescent(painter, c, r * 0.98, tilt, (0.07 + 0.6 * sharp) * breathe, col(gold, (0.30 + 0.55 * sharp) * heard * presence));
-        orb_crescent(painter, c, r * 0.98, std::f32::consts::PI + tilt, (0.07 + 0.6 * flat) * breathe, Color32::from_black_alpha(((0.35 + 0.55 * flat) * heard * presence * 255.0) as u8));
+        draw_lens(painter, c, r, t, cents / 50.0, heard * presence);
     }
     // the core: leans right when sharp, left when flat; brighter in tune
     let core = c + Vec2::new(cents / 50.0 * r * 0.45, -r * 0.12);
@@ -644,27 +640,70 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
     area
 }
 
-/// A lit crescent on a sphere of radius `r`: the limb facing `dir` (radians) down to a terminator
-/// ellipse, `w` = 0..1 of the way across. Solid at the limb, fading towards the terminator.
-fn orb_crescent(painter: &egui::Painter, c: Pos2, r: f32, dir: f32, w: f32, colour: Color32) {
+/// The orb's tuning as a gravitational lens. `off` = -1 (a semitone flat, well, half) .. +1 sharp.
+fn draw_lens(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, alpha: f32) {
+    use std::f32::consts::{PI, TAU};
+    let e = off.abs().clamp(0.0, 1.0);
+    let dir = if off >= 0.0 { 0.0 } else { PI } + 0.25 * (t * 0.23).sin() * (t * 0.11).cos();
     let d = Vec2::new(dir.cos(), dir.sin());
-    let n = Vec2::new(-d.y, d.x);
-    let k = 1.0 - 2.0 * w.clamp(0.0, 1.0);
-    let clear = Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), 0);
-    let mut mesh = egui::Mesh::default();
-    let steps = 40;
-    for i in 0..=steps {
-        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / steps as f32;
-        let (x, y) = (a.cos(), a.sin());
-        mesh.colored_vertex(c + (d * x + n * y) * r, colour);
-        mesh.colored_vertex(c + (d * x * k + n * y) * r, clear);
-        if i > 0 {
-            let b = (2 * i) as u32;
-            mesh.add_triangle(b - 2, b - 1, b);
-            mesh.add_triangle(b - 1, b + 1, b);
+    let sharp = off >= 0.0;
+    let gold = [255, 196, 84];
+    let tint = |a: f32| if sharp || e < 0.08 { col(gold, a) } else { Color32::from_black_alpha((a * 255.0).min(255.0) as u8) };
+    // Einstein ring: round in tune; off pitch it gathers into a bright arc on the lens side and
+    // thins to nothing opposite, its radius bulging out towards the mass
+    let ring_r = r * 1.55;
+    let n = 120;
+    for i in 0..n {
+        let a0 = i as f32 / n as f32 * TAU;
+        let a1 = (i + 1) as f32 / n as f32 * TAU;
+        let rr = |a: f32| ring_r * (1.0 + 0.35 * e * (a - dir).cos() + 0.015 * (a * 6.0 + t * 2.0).sin());
+        let p0 = c + Vec2::new(a0.cos(), a0.sin()) * rr(a0);
+        let p1 = c + Vec2::new(a1.cos(), a1.sin()) * rr(a1);
+        let gather = ((a0 - dir).cos() * 0.5 + 0.5).powf(1.0 + 6.0 * e);
+        let k = (1.0 - e) * 0.35 + e * gather;
+        painter.line_segment([p0, p1], Stroke::new(1.0 + 2.5 * e * gather, tint(0.55 * k * alpha)));
+    }
+    // lensed arcs: thin tangential images of the light behind, stretched along the ring
+    for (j, rad) in [1.95f32, 2.35].iter().enumerate() {
+        if e < 0.05 {
+            break;
+        }
+        let span = 0.35 + 0.9 * e;
+        let off_a = if j == 0 { 0.0 } else { 0.18 * (t * 0.5).sin() };
+        let pts: Vec<Pos2> = (0..=24)
+            .map(|i| {
+                let a = dir + off_a - span / 2.0 + span * i as f32 / 24.0;
+                c + Vec2::new(a.cos(), a.sin()) * r * *rad * (1.0 + 0.2 * e)
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(1.4 - 0.4 * j as f32, tint(0.5 * e * alpha / (j as f32 + 1.0)))));
+    }
+    // anamorphic glare: a long streak through the core along the axis, longer the further off
+    let len = r * (1.2 + 5.0 * e);
+    for k in 0..6 {
+        let f = k as f32 / 6.0;
+        let w = 0.6 + 5.0 * (1.0 - f);
+        let a = (0.05 + 0.35 * e) * (1.0 - f).powi(2) * alpha;
+        let half = d * len * (0.25 + 0.75 * f);
+        painter.line_segment([c - half, c + half], Stroke::new(w, tint(a * 0.35)));
+    }
+    // flare ghosts: discs slipping out along the axis, spaced by how far off pitch
+    for (k, (at, size)) in [(1.4f32, 0.30f32), (2.3, 0.18), (3.1, 0.42), (-0.9, 0.14)].iter().enumerate() {
+        if e < 0.05 {
+            break;
+        }
+        let p = c + d * r * *at * (0.4 + 1.2 * e);
+        let rr = r * *size * (0.8 + 0.6 * e);
+        painter.circle_filled(p, rr, tint(0.10 * e * alpha));
+        painter.circle_stroke(p, rr, Stroke::new(0.8, tint(0.22 * e * alpha / (k as f32 * 0.4 + 1.0))));
+    }
+    // flat: a black well drawn over the near side of the body, like light falling in
+    if !sharp && e > 0.05 {
+        for k in (1..=8).rev() {
+            let f = k as f32 / 8.0;
+            painter.circle_filled(c + d * r * 0.55 * e, r * (0.2 + 0.6 * e) * f, Color32::from_black_alpha((40.0 * e * alpha * (1.0 - f) + 6.0 * e) as u8));
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// "tuner", "/tuner", "what note", "which note am I playing": show the note for a while.

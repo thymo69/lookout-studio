@@ -26,6 +26,7 @@ mod midisetup;
 mod mixcheck;
 mod recreate;
 mod studio;
+mod tray;
 mod model;
 mod overlay;
 mod uia;
@@ -186,6 +187,7 @@ fn main() -> eframe::Result {
         *shared.status.lock().unwrap() = "idle".into();
     }
     hotkeys::spawn(shared.clone());
+    tray::spawn(shared.clone());
     shared.act_mode.store(cfg.act, std::sync::atomic::Ordering::Relaxed);
     act::spawn(cfg.clone(), shared.clone());
     control::spawn(shared.clone());

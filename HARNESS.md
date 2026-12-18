@@ -221,7 +221,8 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   - It floats at the top centre, drifting slowly.
   - It swells on every beat Lookout hears, more on the one, sending a ripple outward. With no beat it breathes slowly.
   - Its colour goes from violet to gold as the note comes in tune, and its bright core leans toward sharp or flat.
-  - The tuning scale is a 4D-lit shadow: sharp casts a gold antishadow over the right limb, flat a black shadow over the left, each growing with the distance from pitch and thinning to hairlines in tune; the light's axis tilts slowly, as if turning through a fourth dimension.
+  - The tuning scale is a gravitational lens. In tune, a round Einstein ring. Off pitch, the ring shears into a bright arc bulging towards the off side, thin lensed arcs and flare ghosts slide out along the axis, an anamorphic glare streaks through, and the body stretches into a teardrop: gold when sharp (right), a black well when flat (left).
+- **Tray icon** (by the clock; Windows may tuck it under ^ at first, drag it out to keep it visible): click it to open the line; right-click for Ask, Jam with me, Stop, Show the orb, What can I say?, Quit. The icon is drawn at start-up (a small violet orb, gold limb right, shadow left).
   - Hovering it (or asking "what note") shows the note, cents, chord, key and BPM.
   - Captions appear under it; the bottom-left status chip is gone.
 - **One router** (`src/studio.rs`): every line from the input bar, and the `studio_say` MCP tool, goes through `studio::route`. It maps plain words and shortcuts to:
