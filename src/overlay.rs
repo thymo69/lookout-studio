@@ -629,6 +629,8 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         if crate::jam::JAM_ON.load(std::sync::atomic::Ordering::Relaxed) {
             bits.push("jamming".into());
         }
+        let (_, sun) = sky_alignment(std::time::SystemTime::now());
+        bits.push(format!("sun {:.0}° from the galactic centre", sun.to_degrees().abs()));
         if bits.is_empty() {
             bits.push(if v.input.is_empty() { "not listening".into() } else { "listening…".into() });
         }
@@ -711,10 +713,51 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
             }
         }
     }
-    // faint dust along each arm
-    for arm in arms {
-        painter.add(egui::Shape::line(arm, Stroke::new(1.0, col([170, 140, 230], 0.04 + 0.06 * level))));
+    // the chronosphere: the real sky, now. A faint ring of 24 sidereal-hour ticks around the
+    // galaxy (tilted with it); on it the galactic centre, turning once per sidereal day (up = due
+    // south at Greenwich), and the Sun at its true angle from it. They meet at the December
+    // solstice. The points between the orbs glow where they face the galactic centre.
+    let (gc, sun_off) = sky_alignment(std::time::SystemTime::now());
+    let ring = |a: f32, k: f32| c + Vec2::new(a.cos() * 5.8, a.sin() * 2.5) * r * k;
+    for h in 0..24 {
+        let a = h as f32 / 24.0 * std::f32::consts::TAU;
+        let major = h % 6 == 0;
+        painter.circle_filled(ring(a, 1.0), if major { 1.4 } else { 0.9 }, col([190, 170, 240], if major { 0.32 } else { 0.16 }));
     }
+    let gc_a = gc - std::f32::consts::FRAC_PI_2;
+    let sun_a = gc_a + sun_off;
+    for (a, hue, size, al) in [(gc_a, [214, 196, 255], 3.0, 0.5), (sun_a, [255, 214, 130], 2.4, 0.55)] {
+        let p = ring(a, 1.0);
+        for j in (1..=6).rev() {
+            let f = j as f32 / 6.0;
+            painter.circle_filled(p, size * 3.0 * f, col(hue, al * 0.3 * (1.0 - f).powf(1.3)));
+        }
+    }
+    let gc_dir = Vec2::new(gc_a.cos(), gc_a.sin());
+    for arm in arms {
+        for w in arm.windows(2) {
+            let m = w[0] + (w[1] - w[0]) * 0.5;
+            let face = ((m - c).normalized().dot(gc_dir)).max(0.0).powi(4);
+            painter.circle_filled(m, 1.1 + 1.2 * face, col([200, 180, 255], 0.06 + 0.06 * level + 0.32 * face));
+        }
+    }
+}
+
+/// Where the sky stands at `now`: the galactic centre's hour angle at Greenwich (radians, 0 = due
+/// south), and the Sun's ecliptic longitude minus the galactic centre's (radians, -π..π): near 0
+/// around 18-21 December, when the Sun lines up with the centre of the Milky Way. No location used.
+pub fn sky_alignment(now: std::time::SystemTime) -> (f32, f32) {
+    use std::f64::consts::TAU;
+    let secs = now.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let d = (secs - 946_728_000.0) / 86_400.0; // days since J2000
+    let gmst_h = (18.697_374_558 + 24.065_709_824_419_08 * d).rem_euclid(24.0);
+    let gc_ra_h = 17.761;
+    let ha = ((gmst_h - gc_ra_h) / 24.0 * TAU).rem_euclid(TAU);
+    let l = (280.460 + 0.985_647_4 * d).to_radians();
+    let g = (357.528 + 0.985_600_3 * d).to_radians();
+    let lam = l + (1.915f64.to_radians()) * g.sin() + (0.020f64.to_radians()) * (2.0 * g).sin();
+    let diff = (lam - 266.84f64.to_radians() + std::f64::consts::PI).rem_euclid(TAU) - std::f64::consts::PI;
+    (ha as f32, diff as f32)
 }
 
 /// "tuner", "/tuner", "what note", "which note am I playing": show the note for a while.
@@ -1444,6 +1487,19 @@ mod tests {
             assert!((pt.p + pt.n * 5.0 - screen.center()).length() < (pt.p - screen.center()).length() + 1e-3);
         }
         assert!(path.windows(2).all(|w| w[1].s > w[0].s));
+    }
+
+    #[test]
+    fn the_sun_meets_the_galactic_centre_at_the_december_solstice() {
+        let at = |unix: u64| sky_alignment(std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix));
+        // 2026-12-18 12:00 UTC: within a few degrees (closest of the year); 2026-06-21: opposite
+        assert!(at(1_797_595_200).1.to_degrees().abs() < 3.0, "{}", at(1_797_595_200).1.to_degrees());
+        assert!(at(1_782_043_200).1.to_degrees().abs() > 170.0);
+        // the hour angle turns once a sidereal day (23 h 56 m 4 s)
+        let (a, _) = at(1_798_200_000);
+        let (b, _) = at(1_798_200_000 + 86_164);
+        let d = (a - b).abs();
+        assert!(d < 0.01 || (std::f32::consts::TAU - d) < 0.01, "{a} {b}");
     }
 
     #[test]
