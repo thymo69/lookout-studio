@@ -76,20 +76,20 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         * (0.78 + 0.22 * sin(t * 6.2832 / (7.0 - 2.5 * energy)));
     d = clamp(d * breath, 0.0, 1.0);
     // alpha shaped up (partial alpha reads weak on this window). Over the whole screen the fog
-    // lives on the border: a band about a sixth of the screen deep whose inner edge wanders with
-    // the noise, so it reads as fog creeping in, not a frame; the middle stays almost clear.
+    // hugs the border: a band about a twelfth of the screen deep whose inner edge wanders with
+    // the noise, so it reads as fog creeping in, not a frame; the rest stays almost clear.
     var m = 1.0;
     var glow = 0.0;
     if (u.a.w > 0.5) {
         let sz = u.b.xy;
         let dpt = min(min(pt.x, pt.y), min(sz.x - pt.x, sz.y - pt.y));
-        let band = min(sz.x, sz.y) * 0.17;
-        let wob = (fbm(q * 2.2 + vec2<f32>(t * 0.04, -t * 0.03)) - 0.5) * band * 1.1;
-        let e = 1.0 - smoothstep(band * 0.2, max(band + wob, band * 0.35), dpt);
-        m = 0.03 + 0.97 * pow(e, 1.3);
+        let band = min(sz.x, sz.y) * 0.085;
+        let wob = (fbm(q * 2.6 + vec2<f32>(t * 0.04, -t * 0.03)) - 0.5) * band * 1.0;
+        let e = 1.0 - smoothstep(band * 0.1, max(band + wob, band * 0.3), dpt);
+        m = 0.015 + 0.985 * pow(e, 1.5);
         // the violet glow hugs the very edge and swells with the sound
         let g = u.c.z;
-        let gw = band * (0.3 + 0.3 * g);
+        let gw = band * (0.45 + 0.45 * g);
         glow = exp(-dpt / gw) * (0.08 + 0.6 * g) * (0.88 + 0.12 * sin(t * 1.7 + warp * 3.0));
     }
     if (u.c.y > 0.0) {

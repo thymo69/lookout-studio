@@ -490,59 +490,6 @@ pub fn frame_path(screen: Rect, inset: f32, radius: f32) -> (Vec<PathPt>, f32) {
     (out, perim)
 }
 
-/// Heartbeat shape: (position 0..1 along the pulse, height -1..1).
-const ECG: [(f32, f32); 12] =
-    [(0.0, 0.0), (0.1, 0.0), (0.16, 0.14), (0.22, 0.0), (0.36, 0.0), (0.40, -0.2), (0.46, 1.0), (0.52, -0.4), (0.58, 0.0), (0.68, 0.16), (0.78, 0.0), (1.0, 0.0)];
-
-pub fn ecg(u: f32) -> f32 {
-    if !(0.0..1.0).contains(&u) {
-        return 0.0;
-    }
-    for w in ECG.windows(2) {
-        let ((u0, h0), (u1, h1)) = (w[0], w[1]);
-        if u >= u0 && u <= u1 {
-            return h0 + (h1 - h0) * (u - u0) / (u1 - u0).max(1e-6);
-        }
-    }
-    0.0
-}
-
-const PULSE_LEN: f32 = 440.0;
-const PULSE_AMP: f32 = 13.0 * BORDER_SCALE;
-/// Overall border size (2026-12-17: 12% slimmer).
-const BORDER_SCALE: f32 = 0.88;
-
-/// The tube: layered strokes (soft outside, bright core, hot centre) along the frame, bent inwards by travelling heartbeats.
-pub fn draw_tube(painter: &egui::Painter, path: &[PathPt], perim: f32, centre: Pos2, t: f32, strength: f32, violet: f32, speed: f32, pulse: f32) {
-    let pulses = [(t * 380.0 * speed) % perim];
-    let pts: Vec<Pos2> = path
-        .iter()
-        .map(|pt| {
-            let mut off = 0.0;
-            for ps in pulses {
-                let mut d = pt.s - ps;
-                if d < 0.0 {
-                    d += perim;
-                }
-                off += ecg(d / PULSE_LEN);
-            }
-            pt.p + pt.n * (off * PULSE_AMP * pulse)
-        })
-        .collect();
-    let colour_at = move |p: Pos2, alpha: f32, whiten: f32| -> Color32 {
-        // violet all round; it drifts a little towards lilac and back so it feels alive
-        let ang = (p.y - centre.y).atan2(p.x - centre.x) / std::f32::consts::TAU;
-        let drift = 0.5 + 0.5 * (ang * std::f32::consts::TAU * 2.0 + t * 0.5).sin();
-        let base = mix(mix(VIOLET, LILAC, 0.25 * drift + 0.35 * violet), [120, 90, 255], 0.0);
-        col(mix(base, [255, 255, 255], whiten), alpha)
-    };
-    let layers: [(f32, f32, f32); 7] = [(40.0, 0.009, 0.0), (26.0, 0.014, 0.0), (20.0, 0.03, 0.0), (10.0, 0.05, 0.0), (4.5, 0.09, 0.0), (2.0, 0.22, 0.03), (1.0, 0.14, 0.15)];
-    for (w, a, wh) in layers {
-        let alpha = a * strength;
-        let w = w * BORDER_SCALE;
-        painter.add(egui::Shape::closed_line(pts.clone(), egui::epaint::PathStroke::new_uv(w, move |_r, p| colour_at(p, alpha, wh))));
-    }
-}
 
 /// Boxes the coding assistant points at ("this button", "that track"), with a label.
 pub fn draw_highlights(painter: &egui::Painter, ppp: f32, t: f32) {
@@ -1426,8 +1373,7 @@ impl eframe::App for Overlay {
             if torch > 0.01 {
                 draw_traces(&painter, &self.traces, t, strength * torch, torch, speed);
             }
-            let (path, perim) = frame_path(screen, FRAME_INSET, FRAME_RADIUS);
-            draw_tube(&painter, &path, perim, screen.center(), t, strength, torch, speed, torch);
+            // (no neon frame round the screen: the fog and the glow mark the edge on their own)
             // ---- one loose wash, top centre: tuner, studio line, words, status, panel, question
             let v = crate::live::view().lock().unwrap().clone();
             let listening = !v.input.is_empty();
@@ -1548,13 +1494,6 @@ mod tests {
     }
 
     #[test]
-    fn ecg_has_a_sharp_spike_and_flat_ends() {
-        assert_eq!(ecg(-0.1), 0.0);
-        assert_eq!(ecg(1.2), 0.0);
-        assert!(ecg(0.46) > 0.99 && ecg(0.52) < 0.0 && ecg(0.25) == 0.0);
-    }
-
-    #[test]
     fn traces_stay_near_the_edge_and_inside_the_screen() {
         let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         let tr = gen_traces(screen);
@@ -1595,8 +1534,6 @@ mod tests {
         let painter = egui::Painter::new(ctx, egui::LayerId::background(), Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)));
         draw_fog(&painter, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)), 1.0, 1.0);
         let r = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let (path, perim) = frame_path(r, 10.0, 30.0);
-        draw_tube(&painter, &path, perim, r.center(), 1.0, 1.0, 0.0, 1.0, 1.0);
         draw_traces(&painter, &gen_traces(r), 1.0, 1.0, 0.0, 1.0);
         draw_torch(&painter, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)), 1.0, 1.0);
     }

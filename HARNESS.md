@@ -147,7 +147,8 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - Checked in Live (jungle verse): drums/break/bass/chords soloed; bass 90% in F minor, chords 78%; kick 2.8× the bass under 150 Hz on laptop speakers.
 
 ### Border fog and audio glow
-- Over the whole screen the fog lives on the border: a band about a sixth of the screen deep whose inner edge wanders with the noise; the middle stays almost clear (3%). Small veils behind panels are unchanged.
+- Over the whole screen the fog hugs the border: a band about a twelfth of the screen deep whose inner edge wanders with the noise; the middle stays almost clear (3%). Small veils behind panels are unchanged.
 - A soft violet glow hugs the screen edge and swells with what Lookout hears (`--input`, including `loopback:`), and tints the fog near it. Auto-gain: the loudest recent level is full glow and 30 dB below it none, so the quiet loopback signal (after Windows' volume) moves it as much as a hot interface. Fast up (≈55 ms), slow down (≈400 ms). Nothing heard = a faint resting glow. `LOOKOUT_GLOW_DEBUG=1` logs the level twice a second.
 - Note: WASAPI loopback delivers no audio at all while the output is silent, so the glow rests then.
 - Checked: with a 110 Hz pulse on the default output, the right edge's blue went from 58 (silent) to 105–126, pulsing, and back after.
+- The neon frame ("tube") that ran round the screen just inside the edge is gone; the fog and the glow mark the edge.
