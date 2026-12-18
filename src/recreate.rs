@@ -26,6 +26,8 @@ pub struct Heard {
     pub parts: Vec<(&'static str, Vec<Note>)>,
     /// a chord name per bar, from the bass and melody together
     pub chords: Vec<String>,
+    /// heard on separated parts (Demucs) rather than the full mix
+    pub isolated: bool,
 }
 
 /// Where 16th step `step` falls, in beats: whole beats plus the swung position inside the beat.
@@ -63,6 +65,53 @@ pub fn notes_from(d: &DrumTranscription, bass: &bass::BassGrid, mel: &melody::Me
         }
     }
     vec![("drums", drums), ("bass", bass_notes), ("chords", chords), ("lead", lead)]
+}
+
+/// Tidy what the transcriber hands over:
+/// - bass notes that leaked into chords or lead (low, and the bass plays that pitch class then) go;
+/// - a lead note that drops well below its neighbours onto a chord tone was a chord tone showing
+///   through a rest in the lead: it moves to chords;
+/// - a held chord tone that was heard as several pieces in a bar is joined into one note.
+pub fn tidy(parts: &mut [(&'static str, Vec<Note>)]) {
+    let get = |parts: &[(&'static str, Vec<Note>)], n: &str| parts.iter().position(|p| p.0 == n);
+    let (Some(bi), Some(ci), Some(li)) = (get(parts, "bass"), get(parts, "chords"), get(parts, "lead")) else { return };
+    let bass = parts[bi].1.clone();
+    let bass_at = |n: &Note| bass.iter().any(|b| b.pitch % 12 == n.pitch % 12 && b.start <= n.start + 0.13 && b.start + b.dur >= n.start - 0.13);
+    for i in [ci, li] {
+        parts[i].1.retain(|n| !(n.pitch < 52 && bass_at(n)));
+    }
+    // chord pitch classes per bar
+    let bar_pcs = |chords: &[Note], bar: usize| -> Vec<u8> { chords.iter().filter(|c| (c.start / 4.0) as usize == bar).map(|c| c.pitch % 12).collect() };
+    let lead = parts[li].1.clone();
+    let mut moved = Vec::new();
+    let mut keep = Vec::new();
+    for (k, n) in lead.iter().enumerate() {
+        let mut nb: Vec<u8> = lead[k.saturating_sub(3)..(k + 4).min(lead.len())].iter().enumerate().filter(|(j, _)| *j + k.saturating_sub(3) != k).map(|(_, x)| x.pitch).collect();
+        nb.sort();
+        let med = nb.get(nb.len() / 2).copied().unwrap_or(n.pitch);
+        if nb.len() >= 3 && n.pitch + 7 < med && bar_pcs(&parts[ci].1, (n.start / 4.0) as usize).contains(&(n.pitch % 12)) {
+            moved.push(n.clone());
+        } else {
+            keep.push(n.clone());
+        }
+    }
+    parts[li].1 = keep;
+    parts[ci].1.extend(moved);
+    // join pieces of one held chord tone inside a bar
+    let c = &mut parts[ci].1;
+    c.sort_by(|a, b| a.pitch.cmp(&b.pitch).then(a.start.partial_cmp(&b.start).unwrap()));
+    let mut out: Vec<Note> = Vec::new();
+    for n in c.drain(..) {
+        if let Some(p) = out.last_mut() {
+            if p.pitch == n.pitch && (p.start / 4.0).floor() == (n.start / 4.0).floor() && n.start <= p.start + p.dur + 0.3 {
+                p.dur = (n.start + n.dur - p.start).max(p.dur);
+                continue;
+            }
+        }
+        out.push(n);
+    }
+    out.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap().then(a.pitch.cmp(&b.pitch)));
+    *c = out;
 }
 
 /// A chord name for each bar, weighing every bass and melody note by how long it sounds there.
@@ -109,22 +158,167 @@ pub fn guess_style(bpm: f32, minor: bool) -> Style {
     }
 }
 
-/// Listen to a clip (whole song or a recording) with NoiseNerd.
+/// Two groups in some values (log scale, 2-means): (threshold, how far apart the group centres are).
+fn split(vals: &[f32]) -> (f32, f32) {
+    let l: Vec<f32> = vals.iter().map(|v| (v.max(1e-9)).ln()).collect();
+    let (mut lo, mut hi) = (l.iter().cloned().fold(f32::MAX, f32::min), l.iter().cloned().fold(f32::MIN, f32::max));
+    for _ in 0..20 {
+        let mid = (lo + hi) / 2.0;
+        let (a, b): (Vec<f32>, Vec<f32>) = l.iter().partition(|v| **v < mid);
+        if a.is_empty() || b.is_empty() {
+            break;
+        }
+        lo = a.iter().sum::<f32>() / a.len() as f32;
+        hi = b.iter().sum::<f32>() / b.len() as f32;
+    }
+    (((lo + hi) / 2.0).exp(), (hi - lo).exp())
+}
+
+/// Check NoiseNerd's drum hits against the band energies on the beat grid, which is cleaner on a
+/// full mix: hats where the top band clearly jumps; snares only where the noise stands out over
+/// the hats; on a bass-note onset a kick needs much more low end than a bass note alone gives.
+fn refine_drums(drums: Vec<Note>, f: &analysis::drums::BandFeatures, t: &TempoEstimate, d: &DrumTranscription, bass: &[Note]) -> Vec<Note> {
+    let steps = d.total_steps.max(16);
+    let flux_at = |step: usize| {
+        let time = t.first_beat + (d.bar00_beat as f32 + (step / 4) as f32 + d.beat_positions[step % 4]) * t.beat_period;
+        let fr = ((time - f.time_offset) * f.frame_rate).round() as isize;
+        let mut mx = [0f32; 4];
+        for k in (fr - 2).max(0)..=fr + 2 {
+            if let Some(v) = f.flux.get(k as usize) {
+                for b in 0..4 {
+                    mx[b] = mx[b].max(v[b]);
+                }
+            }
+        }
+        mx
+    };
+    let fl: Vec<[f32; 4]> = (0..steps).map(flux_at).collect();
+    let at = |n: &Note| -> usize { ((n.start * 4.0).round() as usize).min(steps - 1) };
+    let vel = |v: f32, top: f32| (40.0 + 87.0 * (v / top.max(1e-9)).sqrt().min(1.0)) as u8;
+    let (kick, snare, hat) = (|p: u8| p == 35 || p == 36, |p: u8| (37..=40).contains(&p), |p: u8| p == 42 || p == 44);
+    let mut out: Vec<Note> = Vec::new();
+
+    // hats: a clean on/off split in the top band replaces the closed hats
+    let hv: Vec<f32> = fl.iter().map(|x| x[3]).collect();
+    let (hth, hsep) = split(&hv);
+    let mut hat_steps: Vec<usize> = (0..steps).filter(|s| hv[*s] > hth).collect();
+    // a faint bleed between real hats isn't a hat: well under the usual hat level
+    let mut hs: Vec<f32> = hat_steps.iter().map(|s| hv[*s]).collect();
+    hs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let hat_med = hs.get(hs.len() / 2).copied().unwrap_or(0.0);
+    hat_steps.retain(|s| hv[*s] > 0.25 * hat_med);
+    let grid_hats = hsep >= 4.0 && hat_steps.len() * 10 >= steps;
+    if grid_hats {
+        let top = hat_steps.iter().map(|s| hv[*s]).fold(0.0, f32::max);
+        for s in &hat_steps {
+            out.push(Note { pitch: 42, start: beat_of(*s, &d.beat_positions), dur: 0.125, vel: vel(hv[*s], top) });
+        }
+    }
+    // snares: noise and top band together, well over the plain hat steps
+    let sn = |s: usize| fl[s][2] + fl[s][3];
+    let mut base: Vec<f32> = if grid_hats { hat_steps.iter().map(|s| sn(*s)).collect() } else { (0..steps).map(sn).collect() };
+    base.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let sn_med = base.get(base.len() / 2).copied().unwrap_or(0.0);
+    // kicks: bass onsets set how much low end a bass note alone brings
+    let bass_on: std::collections::HashSet<usize> = bass.iter().map(at).collect();
+    let mut bk: Vec<f32> = bass_on.iter().filter(|s| **s < steps).map(|s| fl[*s][0]).collect();
+    bk.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let b_med = bk.get(bk.len() / 2).copied();
+    let kick_top = fl.iter().map(|x| x[0]).fold(0.0, f32::max);
+    for n in drums {
+        let s = at(&n);
+        if hat(n.pitch) && grid_hats {
+            continue;
+        }
+        if snare(n.pitch) && sn(s) < 1.6 * sn_med {
+            continue;
+        }
+        if kick(n.pitch) {
+            if let Some(m) = b_med {
+                let need = if bass_on.contains(&s) { 1.6 * m } else { 0.5 * m };
+                if fl[s][0] < need {
+                    continue;
+                }
+            }
+            out.push(Note { vel: vel(fl[s][0], kick_top), ..n });
+            continue;
+        }
+        out.push(n);
+    }
+    // the low end alone can show a kick NoiseNerd missed (no bass note there)
+    if let Some(m) = b_med {
+        for s in 0..steps {
+            if !bass_on.contains(&s) && fl[s][0] > 0.8 * m && !out.iter().any(|n| kick(n.pitch) && at(n) == s) {
+                out.push(Note { pitch: 36, start: beat_of(s, &d.beat_positions), dur: 0.125, vel: vel(fl[s][0], kick_top) });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap().then(a.pitch.cmp(&b.pitch)));
+    out.dedup_by(|a, b| a.pitch == b.pitch && (a.start - b.start).abs() < 0.01);
+    out
+}
+
+/// Where the HTDemucs model is: NOISENERD_MODEL, NoiseNerd's own places, or a NoiseNerd checkout
+/// next to this one.
+pub fn demucs_model() -> Option<std::path::PathBuf> {
+    std::env::var("NOISENERD_MODEL")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(noisenerd::separate::find_model)
+        .or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            exe.ancestors().map(|d| d.join("noisenerd").join("models").join("htdemucs.onnx")).find(|p| p.is_file()).or_else(|| {
+                exe.ancestors().map(|d| d.join("..").join("noisenerd").join("models").join("htdemucs.onnx")).find(|p| p.is_file())
+            })
+        })
+}
+
+/// Split the song into drums, bass, other and vocals (HTDemucs), when the model is here.
+pub fn separate(clip: &AudioClip) -> Option<noisenerd::separate::Stems> {
+    let m = demucs_model()?;
+    let sep = noisenerd::separate::Separator::load(&m).ok()?;
+    sep.separate(clip, &noisenerd::separate::Progress::default()).ok()
+}
+
+/// Listen to a clip (whole song or a recording) with NoiseNerd: on separated parts when the
+/// Demucs model is here (much cleaner: bass stops showing as kicks, keys as hats), else the mix.
 pub fn listen(clip: &AudioClip) -> anyhow::Result<Heard> {
-    let a = analysis::analyze(clip);
+    let stems = if std::env::var("LOOKOUT_NO_STEMS").is_ok() { None } else { separate(clip) };
+    listen_with(clip, stems.as_ref())
+}
+
+pub fn listen_with(clip: &AudioClip, stems: Option<&noisenerd::separate::Stems>) -> anyhow::Result<Heard> {
+    let drum_clip = stems.and_then(|s| s.mono_clip("drums", "drums"));
+    let dclip = drum_clip.as_ref().unwrap_or(clip);
+    let a = analysis::analyze(dclip);
     let (Some(t), Some(d)) = (a.tempo.as_ref(), a.drums.as_ref()) else {
         anyhow::bail!("couldn't find a beat in {} ({:.0} s): try a longer stretch with drums", clip.name, clip.duration());
     };
-    let line = bass::track(clip, false);
-    let k = key::estimate_key(clip, Some(&line));
+    let line = match stems.and_then(|s| s.mono_clip("bass", "bass")) {
+        Some(b) => bass::track(&b, true),
+        None => bass::track(clip, false),
+    };
+    let harmony = stems.and_then(|s| s.mono_mix(&["other", "vocals"], &clip.name));
+    let k = key::estimate_key(harmony.as_ref().unwrap_or(clip), Some(&line));
     let bass_grid = line.to_grid(t, d);
-    let mel = melody::transcribe(clip, false)?.without_bass(&line);
+    let mel = match stems {
+        Some(s) => melody::transcribe_stems(s, &clip.name)?,
+        None => melody::transcribe(clip, false)?.without_bass(&line),
+    };
     let mel_grid = mel.to_grid(t, d);
-    Ok(heard_from(clip, t, a.swing.as_ref().map(|s| s.percent()), d, &bass_grid, &mel_grid, k.as_ref().map(|k| (k.key.tonic, k.key.minor, k.name()))))
+    let mut h = heard_from(clip, t, a.swing.as_ref().map(|s| s.percent()), d, &bass_grid, &mel_grid, k.as_ref().map(|k| (k.key.tonic, k.key.minor, k.name())));
+    let f = analysis::drums::band_features(&dclip.samples, dclip.sample_rate);
+    // on the drum part alone the low end is all kick: no bass to tell apart
+    let bass_notes = if stems.is_some() { vec![] } else { h.parts[1].1.clone() };
+    h.isolated = stems.is_some();
+    h.parts[0].1 = refine_drums(std::mem::take(&mut h.parts[0].1), &f, t, d, &bass_notes);
+    Ok(h)
 }
 
 fn heard_from(clip: &AudioClip, t: &TempoEstimate, swing: Option<f32>, d: &DrumTranscription, b: &bass::BassGrid, m: &melody::MelodyGrid, k: Option<(u8, bool, String)>) -> Heard {
-    let parts = notes_from(d, b, m);
+    let mut parts = notes_from(d, b, m);
+    tidy(&mut parts);
     let bars = d.bars().max(1);
     let (root, minor, key_name) = k.unwrap_or((0, true, "unclear".into()));
     Heard {
@@ -138,6 +332,7 @@ fn heard_from(clip: &AudioClip, t: &TempoEstimate, swing: Option<f32>, d: &DrumT
         key_name,
         bars,
         chords: bar_chords(&parts, bars),
+        isolated: false,
         parts,
     }
 }
@@ -218,6 +413,7 @@ pub fn build(h: &Heard, style: Style, play: bool) -> anyhow::Result<String> {
         slot + 1
     )];
     report.push(format!("  chords: {}{}", summary_chords(&h.chords), if h.chords.len() > 32 { " …" } else { "" }));
+    report.push(if h.isolated { "  heard on separated parts (Demucs)".into() } else { "  heard on the full mix (no Demucs model found: drums and chords are rougher)".into() });
     let mut placed = Vec::new();
     for (part, notes) in &h.parts {
         if notes.is_empty() {
@@ -307,6 +503,149 @@ mod tests {
         assert_eq!(guess_style(172.0, true), Style::Jungle);
         assert_eq!(guess_style(124.0, false), Style::House);
         assert_eq!(guess_style(90.0, true), Style::HipHop);
+    }
+
+    /// The notes NoiseNerd's melody demo 1 was rendered from (examples/melody_demos.rs), in beats.
+    fn demo1_truth(loops: usize) -> Vec<(&'static str, Vec<Note>)> {
+        let n = |pitch: u8, step: f32, len: f32| Note { pitch, start: step / 4.0, dur: len / 4.0, vel: 100 };
+        let hook: [&[(usize, usize, u8)]; 4] = [
+            &[(0, 2, 76), (2, 2, 72), (4, 4, 69), (10, 2, 72), (12, 4, 74), (16, 6, 76), (24, 4, 72), (28, 4, 71)],
+            &[(0, 2, 77), (2, 2, 72), (4, 4, 69), (10, 2, 72), (12, 4, 74), (16, 6, 77), (24, 4, 76), (28, 4, 74)],
+            &[(0, 2, 79), (2, 2, 74), (4, 4, 71), (10, 2, 74), (12, 4, 76), (16, 6, 79), (24, 4, 77), (28, 4, 74)],
+            &[(0, 2, 76), (2, 2, 71), (4, 4, 68), (10, 2, 71), (12, 4, 74), (16, 8, 76), (26, 2, 74), (28, 4, 71)],
+        ];
+        let roots = [33u8, 29, 31, 28];
+        let chords: [&[u8]; 4] = [&[57, 60, 64], &[53, 57, 60], &[55, 59, 62], &[52, 56, 59]];
+        let (mut d, mut b, mut c, mut l) = (vec![], vec![], vec![], vec![]);
+        for bar in 0..8 * loops {
+            let o = (bar * 16) as f32;
+            for (s, p) in [(0, 36), (10, 36), (4, 38), (12, 38)] {
+                d.push(n(p, o + s as f32, 1.0));
+            }
+            for s in (0..16).step_by(2) {
+                d.push(n(42, o + s as f32, 1.0));
+            }
+            let r = roots[(bar % 8) / 2];
+            for (s, len, p) in [(0, 3, r), (4, 2, r), (6, 2, r + 12), (8, 4, r), (12, 2, r + 7), (14, 2, r + 3)] {
+                b.push(n(p, o + s as f32, len as f32));
+            }
+            for p in chords[(bar % 8) / 2] {
+                c.push(n(*p, o, 16.0));
+            }
+            if bar % 2 == 0 {
+                for (s, len, p) in hook[(bar % 8) / 2] {
+                    l.push(n(*p, o + *s as f32, *len as f32));
+                }
+            }
+        }
+        vec![("drums", d), ("bass", b), ("chords", c), ("lead", l)]
+    }
+
+    /// F1 of heard against true notes: onset within a 16th, same pitch (pitch class for chords,
+    /// drums by kick/snare/hat). Tries whole-16th shifts of the heard grid and keeps the best.
+    fn score(heard: &[(&'static str, Vec<Note>)], truth: &[(&'static str, Vec<Note>)]) -> Vec<(&'static str, f32, i32)> {
+        let lane = |p: u8| match p { 35 | 36 => 0, 37..=40 => 1, _ => 2 };
+        truth
+            .iter()
+            .map(|(part, tn)| {
+                let hn = &heard.iter().find(|h| h.0 == *part).unwrap().1;
+                let same = |a: &Note, b: &Note| match *part {
+                    "drums" => lane(a.pitch) == lane(b.pitch),
+                    "chords" => a.pitch % 12 == b.pitch % 12,
+                    _ => a.pitch == b.pitch,
+                };
+                let mut best = (0.0f32, 0i32);
+                for shift in -8..=8 {
+                    let sh = shift as f32 * 0.25;
+                    let mut used = vec![false; tn.len()];
+                    let mut hit = 0;
+                    for h in hn {
+                        if let Some(i) = (0..tn.len()).find(|i| !used[*i] && (h.start + sh - tn[*i].start).abs() < 0.13 && same(h, &tn[*i])) {
+                            used[i] = true;
+                            hit += 1;
+                        }
+                    }
+                    let f1 = if hn.is_empty() || tn.is_empty() { 0.0 } else { 2.0 * hit as f32 / (hn.len() + tn.len()) as f32 };
+                    if f1 > best.0 {
+                        best = (f1, shift);
+                    }
+                }
+                (*part, best.0, best.1)
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore]
+    fn score_the_listening() {
+        // NOISENERD_DEMO=…/noisenerd/demo cargo test --release score_the_listening -- --ignored --nocapture
+        let dir = std::path::PathBuf::from(std::env::var("NOISENERD_DEMO").unwrap());
+        let clip = noisenerd::audio::load_file(&dir.join("demo-melody-1.wav")).unwrap();
+        let model = demucs_model();
+        println!("demucs model: {model:?}");
+        for (loops, iso) in [(1usize, false), (1, true), (4, false), (4, true)] {
+            if iso && model.is_none() {
+                continue;
+            }
+            let mut c = clip.clone();
+            // exactly 8 bars per repeat (the file has 0.7 s of tail after them)
+            let bar8 = (8.0 * 4.0 * 60.0 / 110.0 * c.sample_rate as f32).round() as usize;
+            c.samples = if loops == 1 { c.samples.clone() } else { c.samples[..bar8].repeat(loops) };
+            let t0 = std::time::Instant::now();
+            let stems = if iso { separate(&c) } else { None };
+            let h = listen_with(&c, stems.as_ref()).unwrap();
+            print!("{} {:.0}s ", if iso { "stems" } else { "mix  " }, t0.elapsed().as_secs_f32());
+            let s = score(&h.parts, &demo1_truth(loops));
+            println!(
+                "×{loops}: {:.1} BPM, {} (want A minor), {} bars (want {}), {}",
+                h.bpm,
+                h.key_name,
+                h.bars,
+                8 * loops,
+                s.iter().map(|(p, f, sh)| format!("{p} {:.0}% (shift {sh})", f * 100.0)).collect::<Vec<_>>().join(", ")
+            );
+            println!("   chords: {}", summary_chords(&h.chords));
+            if loops == 1 {
+                for i in [2usize, 3] {
+                    println!("   {} w/ len: {}", h.parts[i].0, h.parts[i].1.iter().filter(|n| n.start < 8.0).map(|n| format!("{}@{:.2}+{:.2}", n.pitch, n.start, n.dur)).collect::<Vec<_>>().join(" "));
+                }
+            }
+            if loops == 1 && !iso {
+                let lane = |p: u8| match p { 35 | 36 => "kick", 37..=40 => "snare", _ => "hat" };
+                let d = &h.parts[0].1;
+                for l in ["kick", "snare", "hat"] {
+                    let v: Vec<String> = d.iter().filter(|n| lane(n.pitch) == l && n.start < 8.0).map(|n| format!("{:.2}", n.start)).collect();
+                    println!("   {l} (want {}): {}", match l { "kick" => "0 2.5 4 6.5", "snare" => "1 3 5 7", _ => "every 0.5" }, v.join(" "));
+                }
+                let show = |i: usize| h.parts[i].1.iter().filter(|n| n.start < 8.0).map(|n| format!("{}@{:.2}", n.pitch, n.start)).collect::<Vec<_>>().join(" ");
+                println!("   bass: {}", show(1));
+                println!("   chords: {}", show(2));
+                println!("   lead: {}", show(3));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn band_flux_on_the_grid() {
+        let dir = std::path::PathBuf::from(std::env::var("NOISENERD_DEMO").unwrap());
+        let clip = noisenerd::audio::load_file(&dir.join("demo-melody-1.wav")).unwrap();
+        let a = analysis::analyze(&clip);
+        let (t, d) = (a.tempo.unwrap(), a.drums.unwrap());
+        let f = analysis::drums::band_features(&clip.samples, clip.sample_rate);
+        println!("bands: kick, snare body, snare noise, hat; flux ×1000 (max ±2 frames), level ×1000");
+        for step in 0..32 {
+            let time = t.first_beat + (d.bar00_beat as f32 + (step / 4) as f32 + d.beat_positions[step % 4]) * t.beat_period;
+            let fr = ((time - f.time_offset) * f.frame_rate).round() as isize;
+            let mut mx = [0f32; 4];
+            for k in fr - 2..=fr + 2 {
+                if let Some(v) = f.flux.get(k.max(0) as usize) {
+                    for b in 0..4 { mx[b] = mx[b].max(v[b]); }
+                }
+            }
+            let lv = f.level.get(fr.max(0) as usize).copied().unwrap_or_default();
+            println!("{step:2} t={time:5.2}  flux {:6.1} {:6.1} {:6.1} {:6.1}   level {:6.1} {:6.1} {:6.1} {:6.1}", mx[0]*1e3, mx[1]*1e3, mx[2]*1e3, mx[3]*1e3, lv[0]*1e3, lv[1]*1e3, lv[2]*1e3, lv[3]*1e3);
+        }
     }
 
     #[test]

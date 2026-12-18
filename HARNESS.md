@@ -169,3 +169,23 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - Sounds come from the producer's style tables. Name a style ("/recreate song.mp3 industrial"), or it is guessed from tempo and key.
 - `dry_run` in the MCP tool reports what was heard (tempo, key, chord per bar, notes per part) without touching Live.
 - Long clips are read back in 16-beat windows so each reply fits one UDP packet.
+- Listening is sharper on separated parts. With NoiseNerd's HTDemucs model (`models/htdemucs.onnx` in a NoiseNerd checkout next to this one, or `NOISENERD_MODEL`):
+  - drums are heard on the drum part, bass on the bass part, and melody and key on the rest;
+  - it costs about 0.5 s per second of audio on the CPU;
+  - `LOOKOUT_NO_STEMS=1` skips it.
+- On the full mix, a grid check refines the drums using band energies:
+  - hats come from a clean on/off split of the top band;
+  - snares must stand out over the hats;
+  - on a bass onset, a kick needs about 1.6× a bass note's low-end burst.
+- A tidy pass cleans the notes:
+  - bass bleed is dropped from chords and lead;
+  - lead dips onto chord tones move to chords;
+  - pieces of one held chord tone are joined.
+- Scores against NoiseNerd's melody demo 1, whose notes are known (`score_the_listening`, ignored test, NOISENERD_DEMO=dir):
+
+  | Part | Full mix | Separated |
+  |---|---|---|
+  | drums | 98% | 100% |
+  | bass | 90% | 100% |
+  | chords | 62% | 91% |
+  | lead | 87% | 98% |
