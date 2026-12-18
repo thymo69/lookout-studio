@@ -1071,7 +1071,13 @@ impl Overlay {
             if enter {
                 let q = self.input.trim().to_string();
                 self.input.clear();
-                if let Some(rest) = q.strip_prefix("/sketch").or_else(|| q.strip_prefix("/produce")) {
+                let plain_sketch = crate::producer::wants_sketch(&q) && crate::recreate::intent(&q).is_none();
+                let plain_change = q.to_lowercase().starts_with("make it ") && crate::producer::Session::load().is_some();
+                if let Some(rest) = q.strip_prefix("/sketch").or_else(|| q.strip_prefix("/produce")).or(if plain_sketch { Some(q.as_str()) } else { None }) {
+                    // "/sketch lofi in D minor", or plain words: "make a lofi hiphop beat in ableton"
+                    if plain_sketch {
+                        caption(&shared, format!("you: {q}"));
+                    }
                     let req = rest.trim().to_string();
                     let sh = shared.clone();
                     caption(&shared, format!("sketching: {}", if req.is_empty() { "lofi in A minor" } else { &req }));
@@ -1129,9 +1135,9 @@ impl Overlay {
                             Err(e) => caption(&sh, format!("check: {e}")),
                         }
                     });
-                } else if let Some(rest) = q.strip_prefix("/change").or_else(|| q.strip_prefix("/make it")) {
-                    // plain-words changes to the last sketch: "/change darker, busier hats"
-                    let req = if q.starts_with("/make it") { format!("make it {rest}") } else { rest.trim().to_string() };
+                } else if let Some(rest) = q.strip_prefix("/change").or_else(|| q.strip_prefix("/make it")).or(if plain_change { Some(&q[8..]) } else { None }) {
+                    // plain-words changes to the last sketch: "/change darker, busier hats", "make it darker"
+                    let req = if q.starts_with("/make it") || plain_change { format!("make it {rest}") } else { rest.trim().to_string() };
                     let sh = shared.clone();
                     std::thread::spawn(move || {
                         let Some(mut sess) = crate::producer::Session::load() else { return caption(&sh, "no sketch yet: /sketch first".into()) };

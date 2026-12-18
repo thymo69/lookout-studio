@@ -208,6 +208,19 @@ pub fn parse_key(s: &str) -> Option<(u8, bool)> {
 }
 
 /// Read a free-text request ("lofi beat in D minor at 85 bpm, 8 bars") into a spec.
+/// Plain words asking for a new beat or song in Live: "make a lofi hiphop beat in ableton",
+/// "produce a dark techno track at 130 bpm". Not a recreation of something heard ("this song",
+/// "listen") and not a change to the last one ("make it darker").
+pub fn wants_sketch(q: &str) -> bool {
+    let l = q.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
+    !l.starts_with('/')
+        && !l.starts_with("make it")
+        && has(&["make", "create", "build", "produce", "write", "give me", "sketch", "cook up", "start"])
+        && has(&["beat", "song", "track", "loop", "groove", "tune", "instrumental", "riddim"])
+        && !has(&["this song", "this track", "this tune", "listen", "recreate", "remake", "what's playing", "whats playing"])
+}
+
 pub fn parse_request(text: &str) -> Spec {
     let t = text.to_lowercase();
     let style = Style::parse(&t).unwrap_or(Style::Lofi);
@@ -2259,6 +2272,17 @@ mod tests {
         assert_eq!(s.sounds.get("break").map(|x| x.as_str()), Some("samples:funky break"));
         assert!(!sketch(&parse_request("house")).parts.iter().any(|p| p.name == "break"));
         assert!(sketch(&parse_request("house with chopped breaks")).parts.iter().any(|p| p.name == "break"));
+    }
+
+    #[test]
+    fn plain_words_ask_for_a_beat() {
+        assert!(wants_sketch("make a lofi hiphop beat in ableton"));
+        assert!(wants_sketch("produce a dark techno track at 130 bpm"));
+        assert!(wants_sketch("give me a jungle loop"));
+        assert!(!wants_sketch("make it darker"));
+        assert!(!wants_sketch("listen to this track and make a jam in ableton"));
+        assert!(!wants_sketch("what note is this"));
+        assert!(!wants_sketch("/sketch lofi"));
     }
 
     #[test]
