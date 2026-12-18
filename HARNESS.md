@@ -267,3 +267,17 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - The line sits centred under the orb: a frosted mist in the background's own colour (thickest in the middle, gone at the edges, a few drifting wisps) with the words centred on it.
 - Each letter takes the inverse colour of what is behind it, pushed towards black or white so it always reads. `cozy.rs` samples 96 slices of the screen behind the line four times a second while it is open; the overlay is excluded from capture, so it sees the real background.
 - The line's own window only takes the keys: it is cut to an empty region (Windows won't blend a second transparent window), and the overlay draws the mist and the words. Moving the pointer onto the line after a hover-open gives it the keyboard.
+
+## Sidechain compression
+
+- The producer ducks parts under the kick with Live's Compressor, keyed from the Lookout drums track (its kick chain if the rack exposes one, else post-FX), sidechain EQ low-passed at 120 Hz so the kick's thump does the ducking. The compressor is renamed "Lookout Sidechain" and kept last in the chain; it is the producer's to replace, yours are left alone.
+- Per style (`producer::duck`):
+  - house and dark techno pump bass and pads on purpose (release about half a beat, pads slower);
+  - trap and witch house duck the 808/bass deep and fast; witch house pads wobble slowly;
+  - EBM and industrial duck the bass only, tight;
+  - pop, hip hop, lofi, jungle and darkwave duck the bass gently (lofi chords breathe too);
+  - ambient never ducks;
+  - drums never duck.
+  - Releases are in beats, so they follow the tempo.
+- Plain words: "more pump", "sidechain it harder", "less pump", "no sidechain" (also "pump", "ducking"). "No effects on the bass" also removes its sidechain. Listen-and-recreate builds get the style's sidechain too.
+- Needs the updated `abletonosc/lookout-additions.patch` (`/live/device/sidechain`); reload AbletonOSC or restart Live after applying it.

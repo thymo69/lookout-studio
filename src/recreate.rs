@@ -718,6 +718,7 @@ pub fn build(h: &Heard, style: Style, play: bool) -> anyhow::Result<String> {
                 }
             }
             let _ = producer::set_fx(&d, track, producer::fx(style, part));
+            let _ = producer::apply_sidechain(&d, track, style, part, h.bpm, 0);
             devs = producer::devices(&d, track);
         }
         producer::write_clip(&d, track, slot, beats, &format!("{} {part}", h.name), notes)?;

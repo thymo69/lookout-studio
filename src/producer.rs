@@ -1066,11 +1066,117 @@ pub struct Session {
     /// parts asked to have no effects ("no effects on the bass"); "*" = all
     #[serde(default)]
     pub nofx: std::collections::BTreeSet<String>,
+    /// how hard the kick ducks the rest (sidechain), on top of the style's own: -2 ..= 3, and
+    /// PUMP_OFF for none ("more pump", "less pump", "no sidechain")
+    #[serde(default)]
+    pub pump: i8,
+}
+
+pub const PUMP_OFF: i8 = -9;
+/// The producer's sidechain compressor is renamed to this, so it knows its own from yours.
+pub const SIDECHAIN: &str = "Lookout Sidechain";
+
+/// How a part ducks under the kick: Live's Compressor keyed from the drums track, its sidechain
+/// EQ a low-pass so only the kick's thump triggers it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Duck {
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    /// in beats, so the swell comes back in time with the groove at any tempo
+    pub release_beats: f32,
+    pub lowpass_hz: f32,
+}
+
+/// The sidechain craft, per style and part. What it encodes:
+/// - Dance styles (house, dark techno) pump on purpose: bass and pads duck hard and swell back
+///   just before the next kick, the release about half a beat; the pads a little slower.
+/// - Trap and witch house: the 808 or bass must get out of the kick's way, so a deep, fast duck
+///   (high ratio, short release) on the bass; witch house lets its pads wobble slowly as well.
+/// - EBM and industrial: a tight duck on the bass only, short release, so the kick punches
+///   through a dense, driven low end without audible pumping; chords barely move.
+/// - Pop, hip hop, lofi, jungle, darkwave: gentle, felt-not-heard ducking of the bass (2-3:1),
+///   lofi also lets its chords breathe on the beat.
+/// - Ambient: none, there's no kick to make room for. Drums and leads never duck.
+/// The attack is near zero so the kick's transient leads; the low-pass at ~100-140 Hz keys on the
+/// kick, not the hats. `pump` makes it deeper (threshold down 4 dB and ratio x1.35 per step).
+pub fn duck(style: Style, part: &str, pump: i8) -> Option<Duck> {
+    use Style::*;
+    if pump == PUMP_OFF {
+        return None;
+    }
+    let d = |threshold_db: f32, ratio: f32, release_beats: f32| Some(Duck { threshold_db, ratio, attack_ms: 0.2, release_beats, lowpass_hz: 120.0 });
+    let base = match (style, part) {
+        (House, "bass") => d(-26.0, 5.0, 0.45),
+        (House, "chords") => d(-24.0, 3.5, 0.6),
+        (DarkTechno, "bass") => d(-30.0, 6.0, 0.4),
+        (DarkTechno, "chords") => d(-28.0, 5.0, 0.55),
+        (DarkTechno, "lead") => d(-22.0, 2.5, 0.5),
+        (Trap, "bass") => d(-28.0, 8.0, 0.25),
+        (WitchHouse, "bass") => d(-26.0, 6.0, 0.3),
+        (WitchHouse, "chords") => d(-26.0, 4.0, 0.8),
+        (Ebm, "bass") | (Industrial, "bass") => d(-24.0, 4.0, 0.25),
+        (Ebm, "chords") | (Industrial, "chords") => d(-18.0, 2.0, 0.3),
+        (Lofi, "bass") => d(-20.0, 2.5, 0.35),
+        (Lofi, "chords") => d(-20.0, 2.0, 0.5),
+        (Pop, "bass") | (HipHop, "bass") | (Jungle, "bass") | (Darkwave, "bass") => d(-20.0, 3.0, 0.3),
+        (Pop, "chords") => d(-16.0, 1.8, 0.4),
+        _ => None,
+    };
+    // asked for pump on a style that has none here: a moderate duck on bass and chords
+    let base = match base {
+        None if pump > 0 && (part == "bass" || part == "chords") && style != Ambient => d(-20.0, 2.5, 0.4),
+        b => b,
+    }?;
+    let k = pump.clamp(-2, 3) as f32;
+    Some(Duck {
+        threshold_db: (base.threshold_db - 4.0 * k).clamp(-40.0, -8.0),
+        ratio: (base.ratio * 1.35f32.powf(k)).clamp(1.2, 20.0),
+        release_beats: (base.release_beats * (1.0 + 0.1 * k)).clamp(0.15, 1.2),
+        ..base
+    })
+}
+
+/// Put the sidechain on a Lookout track for its part (or take it off): the producer's own
+/// compressor goes last in the chain, keyed from the drums track. Returns a report line.
+pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32, pump: i8) -> Option<String> {
+    for (i, dev) in devices(d, track).iter().enumerate().rev() {
+        if dev == SIDECHAIN {
+            d.query("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
+        }
+    }
+    let duck = duck(style, part, pump)?;
+    let drums = find_track(d, "Lookout drums").ok().flatten()?;
+    if drums == track {
+        return None;
+    }
+    load_sound(d, track, "audio_effects", &["Compressor"]).ok()?;
+    let devs = devices(d, track);
+    let idx = devs.iter().rposition(|x| x.contains("Compressor"))?;
+    let release_ms = duck.release_beats * 60_000.0 / bpm.max(40.0);
+    let r = d
+        .query(
+            "/live/device/sidechain",
+            &[
+                Arg::Int(track as i32),
+                Arg::Int(idx as i32),
+                Arg::Int(drums as i32),
+                Arg::Float(duck.threshold_db),
+                Arg::Float(duck.ratio),
+                Arg::Float(duck.attack_ms),
+                Arg::Float(release_ms),
+                Arg::Float(duck.lowpass_hz),
+                Arg::Str(SIDECHAIN.into()),
+            ],
+        )
+        .ok()?;
+    let from = r.get(3).and_then(|a| a.as_str()).unwrap_or("kick").to_string();
+    Some(format!("ducks under the kick ({}, {:.1}:1 at {:.0} dB, release {:.0} ms)", if from.is_empty() { "drums".into() } else { from }, duck.ratio, duck.threshold_db, release_ms))
 }
 
 impl Session {
     pub fn new(spec: Spec, slot: usize) -> Session {
-        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default() }
+        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0 }
     }
     fn path() -> std::path::PathBuf {
         crate::control::info_path().with_file_name("producer.json")
@@ -1145,18 +1251,19 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
 /// Is this device one of the producer's effects (for any style)? Those get swapped on a restyle;
 /// anything else on the track is the user's and stays.
 pub fn is_our_fx(dev: &str) -> bool {
-    Style::ALL.iter().any(|st| ["drums", "break", "bass", "chords", "lead"].iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
+    dev == SIDECHAIN || Style::ALL.iter().any(|st| ["drums", "break", "bass", "chords", "lead"].iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
 }
 
 /// Make the effects after the instrument match `want`: remove the producer's old ones, add the new.
 pub fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String>> {
     let devs = devices(d, track);
-    let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x)).collect();
+    // the sidechain compressor is apply_sidechain's to manage
+    let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x) && x.as_str() != SIDECHAIN).collect();
     if have.len() == want.len() && have.iter().zip(want).all(|(h, w)| h.eq_ignore_ascii_case(w)) {
         return Ok(want.iter().map(|x| x.to_string()).collect());
     }
     for (i, dev) in devs.iter().enumerate().rev() {
-        if is_our_fx(dev) {
+        if is_our_fx(dev) && dev != SIDECHAIN {
             d.query("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
         }
     }
@@ -1316,6 +1423,22 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
             did.push(format!("new {name} in scene {}", slot + 1));
             break;
         }
+    }
+
+    // sidechain: "more pump", "pump it", "sidechain the bass", "less pump", "no sidechain"
+    let pump_word = has("pump") || has("sidechain") || has("side chain") || has("side-chain") || has("ducking") || has(" duck");
+    if pump_word {
+        if has(" no ") || has("without") || has("remove") || has("turn off") || has(" off ") || has("kill") {
+            sess.pump = PUMP_OFF;
+            did.push("no sidechain".into());
+        } else if has("less") || has("subtle") || has("gentler") || has("softer") || has("lighter") {
+            sess.pump = if sess.pump == PUMP_OFF { -1 } else { (sess.pump - 1).max(-2) };
+            did.push("gentler sidechain".into());
+        } else {
+            sess.pump = if sess.pump == PUMP_OFF { 0 } else { (sess.pump + 1).min(3) };
+            did.push("more sidechain pump".into());
+        }
+        return did;
     }
 
     // swap a sound: "swap the piano for a pad", "change the drums to a 909 kit", "use bells for the lead"
@@ -1647,6 +1770,11 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
         if instruments && !devs.is_empty() {
             let want: &[&str] = if sess.nofx.contains(p.name) || sess.nofx.contains("*") { &[] } else { fx(s.style, p.name) };
             if set_fx(&d, track, want).is_ok() {
+                devs = devices(&d, track);
+            }
+            let pump = if sess.nofx.contains(p.name) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
+            if let Some(r) = apply_sidechain(&d, track, s.style, p.name, s.bpm, pump) {
+                report.push(format!("  {}: {r}", p.name));
                 devs = devices(&d, track);
             }
         }
@@ -2272,6 +2400,39 @@ mod tests {
         assert_eq!(s.sounds.get("break").map(|x| x.as_str()), Some("samples:funky break"));
         assert!(!sketch(&parse_request("house")).parts.iter().any(|p| p.name == "break"));
         assert!(sketch(&parse_request("house with chopped breaks")).parts.iter().any(|p| p.name == "break"));
+    }
+
+    #[test]
+    fn sidechain_follows_the_style() {
+        // dance styles pump bass and pads; trap ducks the 808 hard and fast; ambient never ducks
+        let h = duck(Style::House, "bass", 0).unwrap();
+        assert!(h.ratio >= 4.0 && h.release_beats > 0.35);
+        assert!(duck(Style::House, "chords", 0).is_some());
+        let t = duck(Style::Trap, "bass", 0).unwrap();
+        assert!(t.ratio >= 6.0 && t.release_beats <= 0.3);
+        assert!(duck(Style::Ambient, "chords", 0).is_none() && duck(Style::Ambient, "chords", 2).is_none());
+        assert!(duck(Style::House, "drums", 3).is_none());
+        // more pump: deeper and harder; off: nothing
+        let more = duck(Style::House, "bass", 2).unwrap();
+        assert!(more.ratio > h.ratio && more.threshold_db < h.threshold_db);
+        assert!(duck(Style::House, "bass", PUMP_OFF).is_none());
+        // a style with no lead ducking gets none even when asked
+        assert!(duck(Style::Pop, "lead", 2).is_none());
+    }
+
+    #[test]
+    fn plain_words_change_the_pump() {
+        let mut s = Session::new(parse_request("house"), 0);
+        assert_eq!(revise(&mut s, "more pump"), vec!["more sidechain pump"]);
+        assert_eq!(s.pump, 1);
+        revise(&mut s, "sidechain it harder");
+        assert_eq!(s.pump, 2);
+        revise(&mut s, "less pump");
+        assert_eq!(s.pump, 1);
+        revise(&mut s, "no sidechain");
+        assert_eq!(s.pump, PUMP_OFF);
+        revise(&mut s, "pump the bass");
+        assert_eq!(s.pump, 0);
     }
 
     #[test]

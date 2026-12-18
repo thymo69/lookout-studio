@@ -1,106 +1,11 @@
+diff --git a/abletonosc/view.py b/abletonosc/view.py
+index 76aefec..6c854ae 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -1,50 +1,202 @@
--from functools import partial
--from typing import Optional, Tuple, Any
--from .handler import AbletonOSCHandler
--
--class ViewHandler(AbletonOSCHandler):
--    def __init__(self, manager):
--        super().__init__(manager)
--        self.class_identifier = "view"
--
--    def init_api(self):
--        def get_selected_scene(params: Optional[Tuple] = ()):
--            return (list(self.song.scenes).index(self.song.view.selected_scene),)
--
--        def get_selected_track(params: Optional[Tuple] = ()):
--            return (list(self.song.tracks).index(self.song.view.selected_track),)
--
--        def get_selected_clip(params: Optional[Tuple] = ()):
--            return (get_selected_track()[0], get_selected_scene()[0])
--        
--        def get_selected_device(params: Optional[Tuple] = ()):
--            return (get_selected_track()[0], list(self.song.view.selected_track.devices).index(self.song.view.selected_track.view.selected_device))
--
--        def set_selected_scene(params: Optional[Tuple] = ()):
--            self.song.view.selected_scene = self.song.scenes[params[0]]
--
--        def set_selected_track(params: Optional[Tuple] = ()):
--            self.song.view.selected_track = self.song.tracks[params[0]]
--
--        def set_selected_clip(params: Optional[Tuple] = ()):
--            set_selected_track((params[0],))
--            set_selected_scene((params[1],))
--
--        def set_selected_device(params: Optional[Tuple] = ()):
--            device = self.song.tracks[params[0]].devices[params[1]]
--            self.song.view.select_device(device)
--            return params[0], params[1]
--
--        self.osc_server.add_handler("/live/view/get/selected_scene", get_selected_scene)
--        self.osc_server.add_handler("/live/view/get/selected_track", get_selected_track)
--        self.osc_server.add_handler("/live/view/get/selected_clip", get_selected_clip)
--        self.osc_server.add_handler("/live/view/get/selected_device", get_selected_device)
--        self.osc_server.add_handler("/live/view/set/selected_scene", set_selected_scene)
--        self.osc_server.add_handler("/live/view/set/selected_track", set_selected_track)
--        self.osc_server.add_handler("/live/view/set/selected_clip", set_selected_clip)
--        self.osc_server.add_handler("/live/view/set/selected_device", set_selected_device)
--        
--        self.osc_server.add_handler('/live/view/start_listen/selected_scene', partial(self._start_listen, self.song.view, "selected_scene", getter=get_selected_scene))
--        self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
--        self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
--        self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
-+from functools import partial
-+from typing import Optional, Tuple, Any
-+from .handler import AbletonOSCHandler
-+
-+class ViewHandler(AbletonOSCHandler):
-+    def __init__(self, manager):
-+        super().__init__(manager)
-+        self.class_identifier = "view"
-+
-+    def init_api(self):
-+        def get_selected_scene(params: Optional[Tuple] = ()):
-+            return (list(self.song.scenes).index(self.song.view.selected_scene),)
-+
-+        def get_selected_track(params: Optional[Tuple] = ()):
-+            return (list(self.song.tracks).index(self.song.view.selected_track),)
-+
-+        def get_selected_clip(params: Optional[Tuple] = ()):
-+            return (get_selected_track()[0], get_selected_scene()[0])
-+        
-+        def get_selected_device(params: Optional[Tuple] = ()):
-+            return (get_selected_track()[0], list(self.song.view.selected_track.devices).index(self.song.view.selected_track.view.selected_device))
-+
-+        def set_selected_scene(params: Optional[Tuple] = ()):
-+            self.song.view.selected_scene = self.song.scenes[params[0]]
-+
-+        def set_selected_track(params: Optional[Tuple] = ()):
-+            self.song.view.selected_track = self.song.tracks[params[0]]
-+
-+        def set_selected_clip(params: Optional[Tuple] = ()):
-+            set_selected_track((params[0],))
-+            set_selected_scene((params[1],))
-+
-+        def set_selected_device(params: Optional[Tuple] = ()):
-+            device = self.song.tracks[params[0]].devices[params[1]]
-+            self.song.view.select_device(device)
-+            return params[0], params[1]
-+
-+        self.osc_server.add_handler("/live/view/get/selected_scene", get_selected_scene)
-+        self.osc_server.add_handler("/live/view/get/selected_track", get_selected_track)
-+        self.osc_server.add_handler("/live/view/get/selected_clip", get_selected_clip)
-+        self.osc_server.add_handler("/live/view/get/selected_device", get_selected_device)
-+        self.osc_server.add_handler("/live/view/set/selected_scene", set_selected_scene)
-+        self.osc_server.add_handler("/live/view/set/selected_track", set_selected_track)
-+        self.osc_server.add_handler("/live/view/set/selected_clip", set_selected_clip)
-+        self.osc_server.add_handler("/live/view/set/selected_device", set_selected_device)
-+        
-+        self.osc_server.add_handler('/live/view/start_listen/selected_scene', partial(self._start_listen, self.song.view, "selected_scene", getter=get_selected_scene))
-+        self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
-+        self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
-+        self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
+@@ -48,3 +48,268 @@ class ViewHandler(AbletonOSCHandler):
+         self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
+         self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
+         self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
 +
 +        # --- Lookout addition: load browser items (instruments, kits, presets) ---
 +        # /live/browser/list  (category, limit)          -> names of loadable items
@@ -238,6 +143,119 @@
 +            import Live
 +            Live.Application.get_application().view.show_view(str(params[0]))
 +
++        def _number(text):
++            # "-20.0 dB" -> -20.0, "4.00 : 1" -> 4.0, "1.20 kHz" -> 1200.0, "inf" -> large
++            import re
++            t = str(text).strip().lower()
++            if t.startswith("inf"):
++                return 1e9
++            m = re.search(r"-?\d+(?:\.\d+)?", t)
++            if not m:
++                return None
++            v = float(m.group(0))
++            if "khz" in t or (t.endswith("k") and "hz" not in t):
++                v *= 1000.0
++            if " s" in t and "ms" not in t:
++                v *= 1000.0
++            return v
++
++        def _set_display(param, target):
++            # set a parameter to the value whose display reads `target` (dB, ms, Hz, ratio):
++            # Live shows the units but stores its own scale, so search the display, which rises
++            # with the value
++            if param.is_quantized:
++                param.value = max(param.min, min(param.max, float(target)))
++                return param.str_for_value(param.value)
++            lo, hi = float(param.min), float(param.max)
++            n_lo, n_hi = _number(param.str_for_value(lo)), _number(param.str_for_value(hi))
++            if n_lo is None or n_hi is None:
++                return None
++            rising = n_hi >= n_lo
++            for _ in range(40):
++                mid = (lo + hi) / 2.0
++                n = _number(param.str_for_value(mid))
++                if n is None:
++                    break
++                if (n < target) == rising:
++                    lo = mid
++                else:
++                    hi = mid
++            param.value = (lo + hi) / 2.0
++            return param.str_for_value(param.value)
++
++        # /live/device/sidechain (track, device, source_track, threshold_db, ratio, attack_ms,
++        # release_ms, sc_lowpass_hz, name) -> (track, device, routing, channel, settings...)
++        # Keys Live's Compressor from another track: its sidechain input is set to the source
++        # track (a drum rack's kick chain when there is one, else after its effects), S/C on, and
++        # the sidechain EQ as a low-pass so only the kick's thump does the ducking. Then the
++        # threshold, ratio, attack and release, in dB, x:1 and ms. source_track -1 = sidechain off.
++        def device_sidechain(params: Optional[Tuple] = ()):
++            track_index, device_index, src = int(params[0]), int(params[1]), int(params[2])
++            device = self.song.tracks[track_index].devices[device_index]
++            if not hasattr(device, "available_input_routing_types"):
++                raise ValueError("device %d on track %d (%s) has no sidechain input" % (device_index, track_index, device.class_name))
++            by_name = {p.name: p for p in device.parameters}
++            if src < 0:
++                if "S/C On" in by_name:
++                    by_name["S/C On"].value = 0
++                return (track_index, device_index, "off", "")
++            src_name = self.song.tracks[src].name
++            types = list(device.available_input_routing_types)
++            pick = None
++            for t in types:
++                dn = str(t.display_name)
++                if dn == src_name or dn.endswith("-" + src_name) or src_name in dn:
++                    pick = t
++                    break
++            if pick is None:
++                raise ValueError("no sidechain source named %s (have %s)" % (src_name, ", ".join(str(t.display_name) for t in types)))
++            device.input_routing_type = pick
++            chans = list(device.available_input_routing_channels)
++            chan = None
++            for want in ("kick", "bd", "post fx", "post mixer"):
++                for c in chans:
++                    if want in str(c.display_name).lower():
++                        chan = c
++                        break
++                if chan is not None:
++                    break
++            if chan is None and chans:
++                chan = chans[0]
++            if chan is not None:
++                device.input_routing_channel = chan
++            out = []
++            want = [("S/C On", 1), ("S/C EQ On", 1)]
++            for name, v in want:
++                if name in by_name:
++                    by_name[name].value = v
++            # the sidechain EQ type: pick the low-pass item by name
++            if "S/C EQ Type" in by_name:
++                p = by_name["S/C EQ Type"]
++                items = [str(x).lower() for x in p.value_items]
++                for i, it in enumerate(items):
++                    if "low" in it and "shelf" not in it:
++                        p.value = i
++                        break
++            vals = [("Threshold", float(params[3]) if len(params) > 3 else -24.0),
++                    ("Ratio", float(params[4]) if len(params) > 4 else 4.0),
++                    ("Attack", float(params[5]) if len(params) > 5 else 0.5),
++                    ("Release", float(params[6]) if len(params) > 6 else 120.0),
++                    ("S/C EQ Freq", float(params[7]) if len(params) > 7 else 120.0)]
++            for name, target in vals:
++                if name in by_name:
++                    got = _set_display(by_name[name], target)
++                    out.append("%s %s" % (name, got))
++                else:
++                    out.append("%s missing" % name)
++            # a name of its own, so Lookout knows its compressor from yours
++            if len(params) > 8 and str(params[8]):
++                try:
++                    device.name = str(params[8])
++                except Exception:
++                    pass
++            return (track_index, device_index, str(pick.display_name), str(chan.display_name) if chan is not None else "") + tuple(out)
++
++        self.osc_server.add_handler("/live/device/sidechain", _safe(device_sidechain))
 +        self.osc_server.add_handler("/live/app/show", _safe(app_show))
 +        self.osc_server.add_handler("/live/arrangement/place", _safe(arrangement_place))
 +        # /live/arrangement/clips (track) -> (track, start, end, name, ...)
