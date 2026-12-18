@@ -189,3 +189,12 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   | bass | 90% | 100% |
   | chords | 62% | 91% |
   | lead | 87% | 98% |
+- Tested on a real song captured live from the PC's output with `/recreate 60` (the recording is never kept in the repo).
+  - It heard 130 BPM, D major, a G – C – D – A cycle, and a rock backbeat.
+  - The real song needed these fixes:
+    - snares must stand out (noise and top band) and fall in the strong snare-body group;
+    - a kick on a snare step needs real low end;
+    - lead notes more than 14 semitones off their neighbours go;
+    - chords are named by the best-fitting triad, with the bass note weighted;
+    - only a four-on-the-floor kick makes the style guess dance music.
+- `LOOKOUT_RECORD_SAVE=path.wav` keeps a copy of a live recording; `RECREATE_DEBUG=1` prints the drum split.

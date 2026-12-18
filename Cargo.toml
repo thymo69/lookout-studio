@@ -9,6 +9,7 @@ base64 = "0.23.1"
 cpal = "0.18"
 eframe = "0.38"
 enigo = "0.6.1"
+hound = "3.5.1"
 image = "0.25"
 midir = "0.11.2"
 # the listening behind /recreate: tempo, swing, drums, bass, melody, key (same author)

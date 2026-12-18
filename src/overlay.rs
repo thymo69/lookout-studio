@@ -1112,7 +1112,7 @@ impl Overlay {
                             Err(_) => return caption(&sh, "/recreate FILE [style] or /recreate SECONDS (listens to what's playing)".into()),
                         };
                         let r = clip.and_then(|c| crate::recreate::listen(&c)).and_then(|h| {
-                            let st = style.unwrap_or_else(|| crate::recreate::guess_style(h.bpm, h.minor));
+                            let st = style.unwrap_or_else(|| crate::recreate::guess_for(&h));
                             crate::recreate::build(&h, st, true)
                         });
                         caption(&sh, r.unwrap_or_else(|e| format!("recreate: {e}")))

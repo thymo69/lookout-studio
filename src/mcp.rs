@@ -260,7 +260,7 @@ fn call_tool(name: &str, a: &Value) -> Value {
                 Ok(h) => h,
                 Err(e) => return fail(e.to_string()),
             };
-            let style = a["style"].as_str().and_then(crate::producer::Style::parse).unwrap_or_else(|| crate::recreate::guess_style(heard.bpm, heard.minor));
+            let style = a["style"].as_str().and_then(crate::producer::Style::parse).unwrap_or_else(|| crate::recreate::guess_for(&heard));
             if a["dry_run"].as_bool().unwrap_or(false) {
                 return text(crate::recreate::describe(&heard, style));
             }

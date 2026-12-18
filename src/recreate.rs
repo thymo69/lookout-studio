@@ -95,6 +95,15 @@ pub fn tidy(parts: &mut [(&'static str, Vec<Note>)]) {
             keep.push(n.clone());
         }
     }
+    // a lead note far off the tune around it (harmonics, bleed) goes
+    let k2 = keep.clone();
+    keep.retain(|n| {
+        let i = k2.iter().position(|x| std::ptr::eq(x, n) || (x.start == n.start && x.pitch == n.pitch)).unwrap_or(0);
+        let mut nb: Vec<u8> = k2[i.saturating_sub(6)..(i + 7).min(k2.len())].iter().map(|x| x.pitch).collect();
+        nb.sort();
+        let med = nb[nb.len() / 2] as i32;
+        nb.len() < 5 || (n.pitch as i32 - med).abs() <= 14
+    });
     parts[li].1 = keep;
     parts[ci].1.extend(moved);
     // join pieces of one held chord tone inside a bar
@@ -133,13 +142,26 @@ pub fn bar_chords(parts: &[(&'static str, Vec<Note>)], bars: usize) -> Vec<Strin
                     }
                 }
             }
-            // the three strongest pitch classes, bass note first
-            let mut pcs: Vec<usize> = (0..12).filter(|i| w[*i] > 0.0).collect();
-            pcs.sort_by(|x, y| w[*y].partial_cmp(&w[*x]).unwrap());
-            pcs.truncate(3);
-            let mut notes: Vec<u8> = pcs.iter().map(|p| 60 + *p as u8).collect();
-            if let Some((p, _)) = low {
-                notes.insert(0, 36 + p % 12);
+            if w.iter().all(|x| *x <= 0.0) {
+                return "·".into();
+            }
+            // the major or minor triad that the notes fit best; the bass note counts extra as the root
+            let bass_pc = low.map(|l| (l.0 % 12) as usize);
+            let mut best = (f32::MIN, 0usize, false);
+            for r in 0..12 {
+                for minor in [false, true] {
+                    let third = (r + if minor { 3 } else { 4 }) % 12;
+                    let fifth = (r + 7) % 12;
+                    let fit = w[r] + w[third] + 0.8 * w[fifth] - 0.5 * (0..12).filter(|i| ![r, third, fifth].contains(i)).map(|i| w[i]).sum::<f32>() / 3.0 + if bass_pc == Some(r) { 1.0 } else { 0.0 };
+                    if fit > best.0 {
+                        best = (fit, r, minor);
+                    }
+                }
+            }
+            let (r, minor) = (best.1 as u8, best.2);
+            let mut notes = vec![60 + r, 60 + r + if minor { 3 } else { 4 }, 67 + r];
+            if let Some(b) = bass_pc.filter(|b| *b as u8 != r && [notes[1] % 12, notes[2] % 12].contains(&(*b as u8))) {
+                notes.insert(0, 36 + b as u8); // an inversion when the bass sits on the 3rd or 5th
             }
             crate::chords::name_chord(&notes).unwrap_or_else(|| "·".into())
         })
@@ -147,7 +169,28 @@ pub fn bar_chords(parts: &[(&'static str, Vec<Note>)], bars: usize) -> Vec<Strin
 }
 
 /// A style for the sounds when none is asked for: from tempo and key.
+#[cfg(test)]
 pub fn guess_style(bpm: f32, minor: bool) -> Style {
+    guess_style_heard(bpm, minor, true)
+}
+
+/// The style for what was heard.
+pub fn guess_for(h: &Heard) -> Style {
+    let four = h.parts.iter().find(|p| p.0 == "drums").is_some_and(|p| four_on_the_floor(&p.1, h.bars));
+    guess_style_heard(h.bpm, h.minor, four)
+}
+
+/// Kick on every beat in most bars?
+pub fn four_on_the_floor(drums: &[Note], bars: usize) -> bool {
+    let full = (0..bars).filter(|b| (0..4).all(|q| drums.iter().any(|n| (n.pitch == 36 || n.pitch == 35) && (n.start - (*b * 4 + q) as f32).abs() < 0.13))).count();
+    bars > 0 && full * 10 >= bars * 6
+}
+
+/// The style from tempo, key and whether the kick runs four to the floor (dance music) or not.
+pub fn guess_style_heard(bpm: f32, minor: bool, four: bool) -> Style {
+    if !four && (95.0..155.0).contains(&bpm) {
+        return if minor { Style::Darkwave } else { Style::Pop };
+    }
     match bpm {
         b if b >= 155.0 => Style::Jungle,
         b if b >= 135.0 => if minor { Style::DarkTechno } else { Style::Trap },
@@ -160,7 +203,11 @@ pub fn guess_style(bpm: f32, minor: bool) -> Style {
 
 /// Two groups in some values (log scale, 2-means): (threshold, how far apart the group centres are).
 fn split(vals: &[f32]) -> (f32, f32) {
-    let l: Vec<f32> = vals.iter().map(|v| (v.max(1e-9)).ln()).collect();
+    // near-silent values would pull a group of their own: floor them at a twentieth of the median
+    let mut sorted = vals.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let floor = (sorted.get(sorted.len() / 2).copied().unwrap_or(0.0) * 0.05).max(1e-9);
+    let l: Vec<f32> = vals.iter().map(|v| v.max(floor).ln()).collect();
     let (mut lo, mut hi) = (l.iter().cloned().fold(f32::MAX, f32::min), l.iter().cloned().fold(f32::MIN, f32::max));
     for _ in 0..20 {
         let mid = (lo + hi) / 2.0;
@@ -225,15 +272,34 @@ fn refine_drums(drums: Vec<Note>, f: &analysis::drums::BandFeatures, t: &TempoEs
     bk.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let b_med = bk.get(bk.len() / 2).copied();
     let kick_top = fl.iter().map(|x| x[0]).fold(0.0, f32::max);
+    // snares: where the snare-body band splits cleanly into two groups, only the strong one is a snare
+    let snare_steps: Vec<usize> = drums.iter().filter(|n| snare(n.pitch)).map(at).collect();
+    let body: Vec<f32> = snare_steps.iter().map(|s| fl[*s][1]).collect();
+    let (bth, bsep) = if body.len() >= 4 { split(&body) } else { (0.0, 1.0) };
+    let body_ok = |s: usize| bsep < 1.8 || fl[s][1] >= bth;
+    if std::env::var("RECREATE_DEBUG").is_ok() {
+        let mut b2 = body.clone();
+        b2.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!("snare body: {} candidates, split at {:.0} (groups {bsep:.2}× apart); deciles {:?}; sn_med {:.0}", body.len(), bth * 1e3, (0..10).map(|i| (b2[i * b2.len() / 10] * 1e3) as i32).collect::<Vec<_>>(), sn_med * 1e3);
+        eprintln!("steps 128..160 snare cand: {:?}", snare_steps.iter().filter(|s| (128..160).contains(*s)).map(|s| (*s, (fl[*s][1]*1e3) as i32, (sn(*s)*1e3) as i32)).collect::<Vec<_>>());
+    }
+    let real_snare: std::collections::HashSet<usize> = snare_steps.iter().copied().filter(|s| body_ok(*s) && sn(*s) >= 1.6 * sn_med).collect();
+    // a kick on a snare step needs real low end, against the kicks that stand alone
+    let mut lone: Vec<f32> = drums.iter().filter(|n| kick(n.pitch)).map(at).filter(|s| !real_snare.contains(s)).map(|s| fl[s][0]).collect();
+    lone.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let lone_med = if lone.len() >= 4 { Some(lone[lone.len() / 2]) } else { None };
     for n in drums {
         let s = at(&n);
         if hat(n.pitch) && grid_hats {
             continue;
         }
-        if snare(n.pitch) && sn(s) < 1.6 * sn_med {
+        if snare(n.pitch) && !real_snare.contains(&s) {
             continue;
         }
         if kick(n.pitch) {
+            if real_snare.contains(&s) && lone_med.is_some_and(|m| fl[s][0] < 0.6 * m) {
+                continue;
+            }
             if let Some(m) = b_med {
                 let need = if bass_on.contains(&s) { 1.6 * m } else { 0.5 * m };
                 if fl[s][0] < need {
@@ -354,6 +420,16 @@ pub fn record(device: &str, secs: f32) -> anyhow::Result<AudioClip> {
     std::thread::sleep(std::time::Duration::from_secs_f32(secs.clamp(10.0, 600.0)));
     let mut clip = rec.stop();
     clip.name = format!("recording from {}", pick.label);
+    // keep a copy to listen to again (LOOKOUT_RECORD_SAVE=path.wav)
+    if let Ok(path) = std::env::var("LOOKOUT_RECORD_SAVE") {
+        let spec = hound::WavSpec { channels: 1, sample_rate: clip.sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        if let Ok(mut w) = hound::WavWriter::create(&path, spec) {
+            for v in &clip.samples {
+                let _ = w.write_sample(*v);
+            }
+            let _ = w.finalize();
+        }
+    }
     Ok(clip)
 }
 
@@ -628,13 +704,17 @@ mod tests {
     #[test]
     #[ignore]
     fn band_flux_on_the_grid() {
-        let dir = std::path::PathBuf::from(std::env::var("NOISENERD_DEMO").unwrap());
-        let clip = noisenerd::audio::load_file(&dir.join("demo-melody-1.wav")).unwrap();
+        let clip = match std::env::var("RECREATE_FILE") {
+            Ok(p) => noisenerd::audio::load_file(std::path::Path::new(&p)).unwrap(),
+            Err(_) => noisenerd::audio::load_file(&std::path::PathBuf::from(std::env::var("NOISENERD_DEMO").unwrap()).join("demo-melody-1.wav")).unwrap(),
+        };
+        let clip = if std::env::var("STEMS").is_ok() { separate(&clip).unwrap().mono_clip("drums", "drums").unwrap() } else { clip };
         let a = analysis::analyze(&clip);
+        let from = std::env::var("FROM_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0usize);
         let (t, d) = (a.tempo.unwrap(), a.drums.unwrap());
         let f = analysis::drums::band_features(&clip.samples, clip.sample_rate);
         println!("bands: kick, snare body, snare noise, hat; flux ×1000 (max ±2 frames), level ×1000");
-        for step in 0..32 {
+        for step in from..from + 32 {
             let time = t.first_beat + (d.bar00_beat as f32 + (step / 4) as f32 + d.beat_positions[step % 4]) * t.beat_period;
             let fr = ((time - f.time_offset) * f.frame_rate).round() as isize;
             let mut mx = [0f32; 4];
@@ -660,5 +740,17 @@ mod tests {
             println!("{p}: {} notes, first {:?}", n.len(), n.iter().take(4).map(|x| (x.pitch, x.start)).collect::<Vec<_>>());
         }
         println!("chords: {}", summary_chords(&h.chords));
+        let mut hist = std::collections::BTreeMap::new();
+        for n in &h.parts[3].1 { *hist.entry(n.pitch / 12).or_insert(0) += 1; }
+        println!("lead notes per octave (C-octave number): {hist:?}");
+        let mut lanes = std::collections::BTreeMap::new();
+        for n in &h.parts[0].1 { *lanes.entry(n.pitch).or_insert(0) += 1; }
+        println!("drum notes per GM pitch: {lanes:?}");
+        let bar = |p: usize, b: usize| h.parts[p].1.iter().filter(|n| (n.start / 4.0) as usize == b).map(|n| format!("{}@{:.2}", n.pitch, n.start - 4.0 * b as f32)).collect::<Vec<_>>().join(" ");
+        for b in 8..10 {
+            println!("bar {b} drums: {}", bar(0, b));
+            println!("bar {b} bass: {}", bar(1, b));
+            println!("bar {b} lead: {}", bar(3, b));
+        }
     }
 }
