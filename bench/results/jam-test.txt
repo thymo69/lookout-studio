@@ -1,0 +1,9 @@
+jam self-test (C Am F G x5, 100 BPM, real time, real chord model)
+  tempo heard: 100.0 BPM
+  beats played: 64/64
+  timing vs the true beat: mean +5.4 ms, spread 5.8 ms, worst 22.7 ms
+  right note for the pattern: 58/64
+  chord tone (root or fifth): 60/64
+  root on beat one: 10/16
+  last 8 bars (song learned): right note 32/32
+

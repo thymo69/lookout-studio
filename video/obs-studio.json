@@ -1,0 +1,10 @@
+{
+  "name": "OBS Studio",
+  "exe": ["obs64.exe"],
+  "title": [],
+  "source": "OBS Studio ships with NO hotkeys assigned (OBS forum moderator answer; Settings > Hotkeys lists Start/Stop Recording, Start/Stop Streaming, scene switching, all blank by default). So this map has no keys on purpose. Control OBS through obs-websocket instead (built in since OBS 28; Tools > WebSocket Server Settings, default port 4455, password). If the user binds hotkeys, add them here with recording/streaming actions in confirm. Exe name unverified.",
+  "keys": {},
+  "aliases": {},
+  "toggles": [],
+  "confirm": ["start streaming", "stop streaming", "start recording", "stop recording"]
+}

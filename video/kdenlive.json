@@ -1,0 +1,42 @@
+{
+  "name": "Kdenlive",
+  "exe": ["kdenlive.exe"],
+  "title": ["kdenlive"],
+  "source": "Kdenlive manual, Keyboard Shortcuts (docs.kdenlive.org/en/user_interface/shortcuts.html). Free and open source. Zoom in is Ctrl+= here (Ctrl and plus also works). The page lists no fit-zoom or snap-toggle key. 'Extract clip' (Shift+Del) is Kdenlive's delete-and-close-gap.",
+  "keys": {
+    "play": "space",
+    "play reverse": "j",
+    "pause": "k",
+    "play forward": "l",
+    "mark in": "i",
+    "mark out": "o",
+    "cut clip": "shift+r",
+    "cut all tracks": "ctrl+shift+r",
+    "delete": "delete",
+    "extract clip": "shift+delete",
+    "undo": "ctrl+z",
+    "redo": "ctrl+shift+z",
+    "save": "ctrl+s",
+    "new project": "ctrl+n",
+    "zoom in": "ctrl+=",
+    "zoom out": "ctrl+-",
+    "add guide": "g",
+    "render": "ctrl+enter",
+    "return to start": "ctrl+home"
+  },
+  "aliases": {
+    "stop": "play", "playback": "play", "play pause": "play",
+    "rewind": "play reverse", "reverse": "play reverse",
+    "forward": "play forward", "fast forward": "play forward",
+    "in point": "mark in", "zone in": "mark in", "set in": "mark in",
+    "out point": "mark out", "zone out": "mark out", "set out": "mark out",
+    "split": "cut clip", "split at playhead": "cut clip", "cut at playhead": "cut clip", "razor": "cut clip", "blade": "cut clip",
+    "ripple delete": "extract clip", "delete gap": "extract clip", "delete and close gap": "extract clip",
+    "save project": "save",
+    "guide": "add guide", "marker": "add guide", "add marker": "add guide",
+    "export": "render", "render video": "render", "export video": "render",
+    "beginning": "return to start", "project start": "return to start"
+  },
+  "toggles": ["play"],
+  "confirm": ["delete", "extract clip", "new project", "render"]
+}

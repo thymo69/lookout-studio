@@ -1,0 +1,35 @@
+{
+  "name": "Adobe Premiere Pro",
+  "exe": ["adobe premiere pro.exe"],
+  "title": ["adobe premiere pro"],
+  "source": "UNVERIFIED: Adobe's default-shortcut pages (helpx.adobe.com) refused automated reading. Keys come from a third-party list (evercast.us Premiere Pro shortcuts) that matches Adobe's published defaults as widely quoted. Redo is left out (the list gives two different keys), zoom in is left out (needs a literal plus), J/K/L and go-to-start were not in the list. Exe name unverified. Check Edit > Keyboard Shortcuts.",
+  "keys": {
+    "play": "space",
+    "mark in": "i",
+    "mark out": "o",
+    "add edit": "ctrl+k",
+    "add edit all tracks": "ctrl+shift+k",
+    "ripple delete": "shift+delete",
+    "undo": "ctrl+z",
+    "save": "ctrl+s",
+    "new project": "ctrl+alt+n",
+    "zoom out": "ctrl+-",
+    "snapping": "s",
+    "add marker": "m",
+    "export media": "ctrl+m"
+  },
+  "aliases": {
+    "pause": "play", "stop": "play", "playback": "play", "play stop": "play",
+    "in point": "mark in", "set in": "mark in",
+    "out point": "mark out", "set out": "mark out",
+    "split": "add edit", "split at playhead": "add edit", "cut at playhead": "add edit", "razor": "add edit", "blade": "add edit",
+    "split all tracks": "add edit all tracks", "razor all tracks": "add edit all tracks",
+    "delete gap": "ripple delete", "delete and close gap": "ripple delete",
+    "save project": "save",
+    "snap": "snapping",
+    "marker": "add marker",
+    "export": "export media", "render": "export media"
+  },
+  "toggles": ["play", "snapping"],
+  "confirm": ["ripple delete", "new project", "export media"]
+}

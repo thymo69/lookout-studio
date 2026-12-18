@@ -1,0 +1,255 @@
+--- a/abletonosc/view.py
++++ b/abletonosc/view.py
+@@ -1,50 +1,202 @@
+-from functools import partial
+-from typing import Optional, Tuple, Any
+-from .handler import AbletonOSCHandler
+-
+-class ViewHandler(AbletonOSCHandler):
+-    def __init__(self, manager):
+-        super().__init__(manager)
+-        self.class_identifier = "view"
+-
+-    def init_api(self):
+-        def get_selected_scene(params: Optional[Tuple] = ()):
+-            return (list(self.song.scenes).index(self.song.view.selected_scene),)
+-
+-        def get_selected_track(params: Optional[Tuple] = ()):
+-            return (list(self.song.tracks).index(self.song.view.selected_track),)
+-
+-        def get_selected_clip(params: Optional[Tuple] = ()):
+-            return (get_selected_track()[0], get_selected_scene()[0])
+-        
+-        def get_selected_device(params: Optional[Tuple] = ()):
+-            return (get_selected_track()[0], list(self.song.view.selected_track.devices).index(self.song.view.selected_track.view.selected_device))
+-
+-        def set_selected_scene(params: Optional[Tuple] = ()):
+-            self.song.view.selected_scene = self.song.scenes[params[0]]
+-
+-        def set_selected_track(params: Optional[Tuple] = ()):
+-            self.song.view.selected_track = self.song.tracks[params[0]]
+-
+-        def set_selected_clip(params: Optional[Tuple] = ()):
+-            set_selected_track((params[0],))
+-            set_selected_scene((params[1],))
+-
+-        def set_selected_device(params: Optional[Tuple] = ()):
+-            device = self.song.tracks[params[0]].devices[params[1]]
+-            self.song.view.select_device(device)
+-            return params[0], params[1]
+-
+-        self.osc_server.add_handler("/live/view/get/selected_scene", get_selected_scene)
+-        self.osc_server.add_handler("/live/view/get/selected_track", get_selected_track)
+-        self.osc_server.add_handler("/live/view/get/selected_clip", get_selected_clip)
+-        self.osc_server.add_handler("/live/view/get/selected_device", get_selected_device)
+-        self.osc_server.add_handler("/live/view/set/selected_scene", set_selected_scene)
+-        self.osc_server.add_handler("/live/view/set/selected_track", set_selected_track)
+-        self.osc_server.add_handler("/live/view/set/selected_clip", set_selected_clip)
+-        self.osc_server.add_handler("/live/view/set/selected_device", set_selected_device)
+-        
+-        self.osc_server.add_handler('/live/view/start_listen/selected_scene', partial(self._start_listen, self.song.view, "selected_scene", getter=get_selected_scene))
+-        self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
+-        self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
+-        self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
++from functools import partial
++from typing import Optional, Tuple, Any
++from .handler import AbletonOSCHandler
++
++class ViewHandler(AbletonOSCHandler):
++    def __init__(self, manager):
++        super().__init__(manager)
++        self.class_identifier = "view"
++
++    def init_api(self):
++        def get_selected_scene(params: Optional[Tuple] = ()):
++            return (list(self.song.scenes).index(self.song.view.selected_scene),)
++
++        def get_selected_track(params: Optional[Tuple] = ()):
++            return (list(self.song.tracks).index(self.song.view.selected_track),)
++
++        def get_selected_clip(params: Optional[Tuple] = ()):
++            return (get_selected_track()[0], get_selected_scene()[0])
++        
++        def get_selected_device(params: Optional[Tuple] = ()):
++            return (get_selected_track()[0], list(self.song.view.selected_track.devices).index(self.song.view.selected_track.view.selected_device))
++
++        def set_selected_scene(params: Optional[Tuple] = ()):
++            self.song.view.selected_scene = self.song.scenes[params[0]]
++
++        def set_selected_track(params: Optional[Tuple] = ()):
++            self.song.view.selected_track = self.song.tracks[params[0]]
++
++        def set_selected_clip(params: Optional[Tuple] = ()):
++            set_selected_track((params[0],))
++            set_selected_scene((params[1],))
++
++        def set_selected_device(params: Optional[Tuple] = ()):
++            device = self.song.tracks[params[0]].devices[params[1]]
++            self.song.view.select_device(device)
++            return params[0], params[1]
++
++        self.osc_server.add_handler("/live/view/get/selected_scene", get_selected_scene)
++        self.osc_server.add_handler("/live/view/get/selected_track", get_selected_track)
++        self.osc_server.add_handler("/live/view/get/selected_clip", get_selected_clip)
++        self.osc_server.add_handler("/live/view/get/selected_device", get_selected_device)
++        self.osc_server.add_handler("/live/view/set/selected_scene", set_selected_scene)
++        self.osc_server.add_handler("/live/view/set/selected_track", set_selected_track)
++        self.osc_server.add_handler("/live/view/set/selected_clip", set_selected_clip)
++        self.osc_server.add_handler("/live/view/set/selected_device", set_selected_device)
++        
++        self.osc_server.add_handler('/live/view/start_listen/selected_scene', partial(self._start_listen, self.song.view, "selected_scene", getter=get_selected_scene))
++        self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
++        self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
++        self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
++
++        # --- Lookout addition: load browser items (instruments, kits, presets) ---
++        # /live/browser/list  (category, limit)          -> names of loadable items
++        # /live/browser/load  (track, category, query)   -> name that was loaded
++        # category: instruments | drums | sounds | audio_effects | midi_effects
++        # query "" or "*" loads the first loadable item; otherwise the first item
++        # whose name (minus extension) equals, then starts with, then contains it.
++        import Live
++
++        def _root(category):
++            browser = Live.Application.get_application().browser
++            if category not in ("instruments", "drums", "sounds", "audio_effects", "midi_effects", "samples", "clips", "packs", "user_library"):
++                raise ValueError("unknown browser category: %s" % category)
++            return browser, getattr(browser, category)
++
++        def _walk(item, limit=4000):
++            stack, seen = [item], 0
++            while stack and seen < limit:
++                node = stack.pop(0)
++                seen += 1
++                for child in node.children:
++                    if child.is_loadable:
++                        yield child
++                    if child.is_folder or len(child.children):
++                        stack.append(child)
++
++        def _clean(name):
++            n = str(name)
++            for ext in (".adg", ".adv", ".amxd", ".wav", ".aif", ".aiff", ".flac", ".alc"):
++                if n.lower().endswith(ext):
++                    n = n[: -len(ext)]
++            return n
++
++        def browser_list(params: Optional[Tuple] = ()):
++            category = str(params[0]) if params else "instruments"
++            limit = int(params[1]) if len(params) > 1 else 60
++            _, root = _root(category)
++            out = []
++            for item in _walk(root):
++                out.append(_clean(item.name))
++                if len(out) >= limit:
++                    break
++            return tuple(out)
++
++        def browser_load(params: Optional[Tuple] = ()):
++            track_index, category = int(params[0]), str(params[1])
++            query = str(params[2]).strip().lower() if len(params) > 2 else ""
++            browser, root = _root(category)
++            items = list(_walk(root))
++            if not items:
++                raise ValueError("nothing loadable under %s" % category)
++            pick = None
++            if query in ("", "*"):
++                pick = items[0]
++            else:
++                words = query.split()
++                for test in (lambda n: n == query, lambda n: n.startswith(query), lambda n: query in n, lambda n: all(w in n for w in words)):
++                    pick = next((i for i in items if test(_clean(i.name).lower())), None)
++                    if pick is not None:
++                        break
++            if pick is None:
++                raise ValueError("no %s item matches '%s'" % (category, query))
++            self.song.view.selected_track = self.song.tracks[track_index]
++            browser.load_item(pick)
++            return (track_index, _clean(pick.name))
++
++        def _safe(fn):
++            def run(params: Optional[Tuple] = ()):
++                try:
++                    return fn(params)
++                except Exception as e:
++                    self.logger.warning("browser: %s" % e)
++                    self.osc_server.send("/live/error", ("browser: %s" % e,))
++                    return None
++            return run
++
++        # /live/simpler/slice (track, device, division) -> (track, slices, beats)
++        # Puts a Simpler holding a loop into Slicing mode, warped (so it follows the tempo),
++        # cut on a beat grid: division 0 = 1/16, 2 = 1/8, 4 = 1/4. Slice n plays from MIDI note 36 + n.
++        def simpler_slice(params: Optional[Tuple] = ()):
++            track_index = int(params[0])
++            device_index = int(params[1]) if len(params) > 1 else 0
++            division = int(params[2]) if len(params) > 2 else 0
++            device = self.song.tracks[track_index].devices[device_index]
++            if device.class_name != "OriginalSimpler":
++                raise ValueError("device %d on track %d is %s, not Simpler" % (device_index, track_index, device.class_name))
++            sample = device.sample
++            if sample is None:
++                raise ValueError("that Simpler has no sample")
++            sample.warping = True
++            sample.warp_mode = 0  # Beats
++            device.playback_mode = 2  # Slicing
++            sample.slicing_style = 1  # Beat
++            sample.slicing_beat_division = division
++            beats = 0.0
++            try:
++                markers = list(sample.warp_markers)
++                if len(markers) >= 2:
++                    beats = float(markers[-1].beat_time - markers[0].beat_time)
++            except Exception:
++                beats = 0.0
++            # where the audio is, and where each slice starts (in sample frames), so Lookout can
++            # listen to the slices itself
++            path = ""
++            try:
++                path = str(sample.file_path)
++            except Exception:
++                path = ""
++            frames = tuple(int(x) for x in sample.slices)
++            return (track_index, len(frames), beats, path, int(sample.length), int(sample.sample_rate)) + frames
++
++        # /live/arrangement/place (track, slot, beat) -> (track, beat, length): copy a session
++        # clip onto the arrangement timeline at `beat` (Live 11+ duplicate_clip_to_arrangement).
++        def arrangement_place(params: Optional[Tuple] = ()):
++            track_index, slot, beat = int(params[0]), int(params[1]), float(params[2])
++            track = self.song.tracks[track_index]
++            cs = track.clip_slots[slot]
++            if not cs.has_clip:
++                return (track_index, beat, 0.0)
++            if not hasattr(track, "duplicate_clip_to_arrangement"):
++                raise ValueError("this Live can't place clips in the arrangement from a script")
++            track.duplicate_clip_to_arrangement(cs.clip, beat)
++            return (track_index, beat, float(cs.clip.length))
++
++        # /live/arrangement/clear (track) -> (track, removed): delete every arrangement clip on a track
++        def arrangement_clear(params: Optional[Tuple] = ()):
++            track = self.song.tracks[int(params[0])]
++            clips = list(track.arrangement_clips)
++            for c in clips:
++                track.delete_clip(c)
++            return (int(params[0]), len(clips))
++
++        # /live/app/show (view): "Arranger" or "Session"
++        def app_show(params: Optional[Tuple] = ()):
++            import Live
++            Live.Application.get_application().view.show_view(str(params[0]))
++
++        self.osc_server.add_handler("/live/app/show", _safe(app_show))
++        self.osc_server.add_handler("/live/arrangement/place", _safe(arrangement_place))
++        # /live/arrangement/clips (track) -> (track, start, end, name, ...)
++        def arrangement_clips(params: Optional[Tuple] = ()):
++            track = self.song.tracks[int(params[0])]
++            out = [int(params[0])]
++            for c in track.arrangement_clips:
++                out += [float(c.start_time), float(c.end_time), str(c.name)]
++            return tuple(out)
++
++        self.osc_server.add_handler("/live/arrangement/clips", _safe(arrangement_clips))
++        self.osc_server.add_handler("/live/arrangement/clear", _safe(arrangement_clear))
++        self.osc_server.add_handler("/live/simpler/slice", _safe(simpler_slice))
++        self.osc_server.add_handler("/live/browser/list", _safe(browser_list))
++        self.osc_server.add_handler("/live/browser/load", _safe(browser_load))

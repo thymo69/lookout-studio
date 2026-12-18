@@ -1,0 +1,147 @@
+# Working on Lookout Studio with a coding assistant
+
+`lookout-studio --mcp` is a Model Context Protocol server (stdio). `.mcp.json` in this folder
+registers it with Claude Code, so an assistant opened here can see the screen, talk and point on
+the overlay, ask you yes/no, run guarded Act tasks, and test the studio's live lane.
+
+## Setup
+1. `cargo build --release`
+2. Start the overlay (for the on-screen tools): `target\release\lookout-studio.exe --studio`
+3. Open Claude Code in this folder and approve the `lookout-studio` MCP server once.
+
+## Tools
+| Tool | Needs overlay | What it does |
+|---|---|---|
+| `lookout_windows` | no | visible window titles |
+| `lookout_screen` | no | a window's controls and text via UI Automation, with screen rects |
+| `lookout_screenshot` | no | monitor screenshot (PNG) |
+| `studio_devices` | no | audio inputs, MIDI outputs |
+| `studio_test` | no | `latency` (synthetic), `loop` (through VB-Audio Cable) or `chords` (chord lane self-test) |
+| `lookout_say` | yes | caption on the overlay |
+| `lookout_point` | yes | pulsing labelled box: window + control name, or x/y/w/h in screen px |
+| `lookout_ask` | yes | yes/no card; you answer Ctrl+Alt+Y / Ctrl+Alt+N |
+| `lookout_input` | yes | direct mouse/keyboard: focus, click, double/right click, move, type, key, scroll — visible cursor, border glow, guards |
+| `lookout_act` | yes | run an Act task through Lookout's own agent; returns the step log |
+| `studio_view` | yes | live note, Hz, cents, key, input, MIDI port |
+
+## Security
+- The overlay listens on 127.0.0.1 only, on a random port, and every request needs a random
+  per-run token stored in `%USERPROFILE%\.lookout-studio\control.json` (only readable by you).
+- `lookout_act` goes through the same guardrails as typed tasks: risky steps show a confirm card
+  you must answer, passwords and card numbers are never typed, the window lock applies, and moving
+  the mouse stops it.
+- Screen text returned to the assistant passes through `guard::clean_untrusted`.
+- `lookout_input` is direct control, built to run without interrupting you while staying visible:
+  Lookout's cursor flies to each spot first, the border's glow and heartbeat rise and fall with
+  how much it is doing, your own cursor is put back after each click, and it waits while you are
+  moving the mouse. It checks the window that would really get the input (the one under the point,
+  or the foreground one): password managers, UAC and similar are refused, online games whose rules
+  forbid automated input (World of Warcraft) are refused, terminals ask first, and a `window`
+  argument makes it refuse if anything else is there. Secrets are never typed; risky clicks, keys
+  and text ask on the overlay.
+
+## Alerts and the listen-only sound watcher
+```
+lookout-studio --fishing --alert-out "Headset" --alert-midi "loopMIDI" --alert-note 84 --alert-channel 16
+```
+- `--watch DEVICE` / `--fishing` (= default output): listens to what that output device plays
+  (WASAPI loopback) and flags short bursts that die away (a bobber splash). Sounds that keep going
+  (music, a new ambience) are ignored. `--sensitivity` (default 4) = how far above the room level.
+- `--alert-out DEVICE`: a dedicated audio output for the chime (e.g. headphones while the game plays
+  on speakers). If it is the same device being watched, the chime is ignored by the watcher.
+- `--alert-midi PORT`, `--alert-note`, `--alert-channel` (1-16): a MIDI note per alert, for a
+  controller light, a DAW, or a synth.
+- The overlay flashes a badge and the border pulses. **Nothing is ever sent to the game**: you click.
+- MCP tools: `alert_fire` (test the routing), `watch_status`, `watch_selftest`.
+- Test helper: `--splash-demo DEVICE` plays 4 synthetic splashes into a device.
+
+## MIDI into a DAW
+Windows MIDI Services (built into recent Windows 11) makes a loopback pair:
+```
+"C:\Program Files\Windows MIDI Services\Tools\midi.exe" loopback create --name-a "Lookout Studio Out" --name-b "Lookout Studio In"
+```
+Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout Studio In** as a MIDI input in the DAW. Live notes come in on channel 1, chords on channel 2. Add `--save-to-config` to keep the pair after the MIDI service restarts. Check it with `lookout-studio --midi-monitor "Lookout Studio In" 10`.
+
+## Tuner and fonts
+- `lookout_tuner {secs}` shows the note name for a while; otherwise the tuner shows it only while hovered, or after typing `tuner` / "what note" in the panel.
+- Fonts: put OpenDyslexic / Atkinson Hyperlegible / Lexend (.ttf/.otf) in `fonts/` next to the exe; Verdana from Windows fills any gaps. Both shipped fonts are SIL OFL 1.1 (licences in `fonts/`).
+
+## Input line
+- Ctrl+Alt+K opens one slim line: the request plus every option as chips. It is its own small window that Windows excludes from all captures (screenshots, screen shares, Lookout's own vision); a request only becomes visible, as a "you: ..." caption, after it is sent.
+- Developers can show the line in captures with the environment variable `LOOKOUT_SHOW_LINE=1` (never the default).
+- No bar, no frame, no buttons: the request and the options are loose words written on night-ink brushstrokes. The line's window is cut (`SetWindowRgn`) to exactly those strokes, so nothing else exists there and clicks between them reach the app underneath. (Its own transparency can't be used: Windows composites that small window without its alpha.) Hovering a word underlines it and whispers what it does on a small stroke under the input; lit options carry an ember dot.
+
+## Mist
+- `assets/mist/*.png`: four fog layers made locally with FLUX.1-schnell (see `assets/mist/SOURCE.txt`), brightness turned into alpha with an edge mask. The overlay cross-fades them every ~11 s, drifts each on its own path and breathes the whole veil; it breathes faster while Lookout is busy. Panels and the line are veiled by the same mist, thinning where the pointer is.
+- Smoke shader (`src/smoke.rs` + `src/smoke.wgsl`): the stills, packed into `assets/mist/density.png`, are pushed along by a curl-noise flow (two staggered phases, no visible loop), swell with a warped-fBm breath and cross-fade every 11 s. Output is premultiplied with an alpha curve; the screen centre stays clear, and veils over panels feather out. Startup logs `mist: smoke shader on`; if wgpu can't start it, the overlay falls back to cross-fading the stills.
+
+## Jam (plays along)
+- `jam` on the input line, `/jam [on|off|pulse|half|walk|offset <ms>]` typed into it, or the MCP tool `lookout_jam {on, style, offset_ms}`. Lookout hears your tempo and plays a bass line that follows your chords on **MIDI channel 3** (live notes use 1, chords 2). The studio line shows `jam <bpm>` with a dot that flashes on each beat.
+- `src/jam.rs`: onsets in three bands → autocorrelation tempo (60–190 BPM, a prior around 115, and a metre check so eighth-note hi-hats don't double it) → a phase-locked beat clock → the player thread. Notes go out `offset_ms` (default 35) early to cover input and synth latency.
+- Song form: chord changes vote for where bars begin, and each bar's chord is remembered. When the last bars loop (8, 4, 2 or 1 bars), beat one plays the next chord before the chord model hears it (it hears changes about a beat late).
+- It stops after ~8 quiet beats; "quiet" ignores the low band, so its own bass can't keep it going.
+- Timing comes from the audio side only; the language model may choose a style, never place notes.
+- Self-test: `--jam-test` or `studio_test {kind: "jam"}` plays a 20-bar C Am F G groove in real time through the real ears, chord model and player and scores timing and notes (`LOOKOUT_JAM_TRACE=1` prints every beat). Last result: `bench/results/jam-test.txt`.
+
+## Producer (writes into Ableton Live)
+- Needs the open-source **AbletonOSC** remote script (MIT) in `Documents\Ableton\User Library\Remote Scripts\AbletonOSC`, chosen as a Control Surface in Live's Preferences → Link / Tempo / MIDI. Lookout's copy is patched to listen on 127.0.0.1 only (upstream listens on every network interface). Messages go to UDP 11000, replies come back on 11001 (`src/osc.rs`, no extra crates).
+- MCP tools: `daw_status` (tempo, tracks, devices), `daw_sketch` (free-text `request` and/or key, bpm, style, bars, lead, slot, play, dry_run), `daw_clip` (write your own notes), `daw_call` (any `/live/...` message; deleting needs `confirm=true`). On the input line: `/sketch lofi in D minor at 85 bpm` (also `/produce`).
+- `src/producer.rs`: styles lofi, house, hiphop, trap, pop, ambient → a 4-chord progression (one per bar) with smooth voice leading, a bass line, drums on General MIDI drum notes (Drum Rack default), and an optional lead; swing and seeded humanizing; the same request always gives the same sketch.
+- It creates or reuses its own `Lookout drums/bass/chords/lead` tracks and replaces only their clip in the chosen slot. It never deletes your tracks. Upstream AbletonOSC can't load instruments, so Lookout's copy adds `/live/browser/list` and `/live/browser/load` (in `abletonosc/view.py`, picked up by `/live/api/reload` without restarting Live; errors go to `/live/error` instead of stopping the script). `daw_sketch` gives empty tracks a style-matched factory sound (`producer::sounds`, e.g. lofi = Boom Bap Kit, Electric Bass Soft, E-Piano Rusty, Dusty Lead; `instruments=false` skips it), and `daw_sound` loads or lists any browser item. Tracks that already have devices are left alone.
+
+### Changing a sketch in plain words, mixing, listening
+- The producer remembers the last sketch (`%USERPROFILE%\.lookout-studio\producer.json`, shared by the MCP server and the overlay) as a `Session`: spec, scene, sections, sound swaps, mix changes, muted parts.
+- `daw_change {request}` / `/change ...` (also `/make it ...`): each clause is its own change. Understood: darker / brighter (register, velocity), busier / sparser (16th ghost hats, bass pickups, ghost kicks vs hats on the beat, one chord a bar), faster / slower / `92 bpm`, `in F minor`, `make it minor`, `N bars`, `another take`, `swap the piano for a pad` / `change the drums to a 909 kit` / `use bells for the lead`, `no bass` / `bring back the bass` (mute, not delete), `add a lead`, `make a chorus | verse | bridge | intro | outro | drop` (the next empty scene; chorus = busier, brighter, with lead; bridge starts the progression elsewhere; intro/outro sparser, no lead).
+- Mix: each style has a starting balance (`producer::base_mix`: fader, pan, send A = Live's default Return A reverb). `louder drums`, `quieter bass`, `more reverb on the lead`, `drier`, `pan the chords left`, `centre the lead` adjust it. Sounds the producer picked for another style are swapped when the style changes; sounds you picked yourself are left alone.
+- Live Lite allows 8 tracks. When it is full the producer takes over an untouched default MIDI track ("1-MIDI": no devices, no clips) and otherwise says there is no room.
+
+### The producer that listens
+- The jam's ears now track the song even when the jam is off, and keep the chord loop as plain triads (`jam::heard_song`, control command `heard`).
+- `daw_listen {style, lead, bars, slot, play}` / `/listen house with a lead`: waits until the loop has come round twice (`force=true` / `/listen now` skips that), takes the key from Lookout's key detector, starts the loop on the home chord, and builds around it. Checked by playing a C G Am F pop sketch out of Live and listening to Live's output (`--input loopback:Speakers`): it heard "C G Am F at 100 BPM, C major" after about 70 s.
+
+### Jam into Live
+- A Windows MIDI Services loopback pair, "Lookout Jam" → "Lookout Jam In" (made with `midi loopback create --name-a "Lookout Jam" --name-b "Lookout Jam In"`; without admin rights it isn't saved, so it lasts until the MIDI service restarts or a reboot; the MIDI Loopback Setup app or an admin `--save-to-config` makes it permanent).
+- Run Lookout with `--midi-out "Lookout Jam"`, then `daw_jam_track` makes a "Lookout jam" track in Live: input "Lookout Jam In", channel 3, monitoring In, Electric Bass Soft. Checked: with the jam on, that track metered 0.56 to 0.80 from MIDI alone. The latency offset (`offset_ms`, default 35) is not tuned against Live yet.
+- Lookout makes the loopback itself: starting with `--midi-out "Lookout Jam"` (and `daw_jam_track`) creates the pair if it is missing, through Windows MIDI Services' own `midi.exe` (nothing is downloaded; without it you get a clear message). Made this way it lasts until a reboot. `--setup-midi` makes it permanent: Windows shows its admin prompt and nothing runs elevated unless you say yes there. `--setup-midi-temp` makes the temporary one by hand. `LOOKOUT_MIDI_LOOP` renames the pair (used to test without touching the real one).
+
+### Dark styles
+- `industrial`, `ebm` (also aggrotech, futurepop, new beat), `jungle` (also dnb, drum and bass, breakbeat), `darkwave` (also goth, post-punk, coldwave), `witch house` (also drag), `dark techno` (also techno, warehouse). They are rules written from each genre's conventions, not a model trained on recordings: no data was used.
+- Harmony: minor by default (major only when asked by name), in each genre's mode. Phrygian with its flat second for industrial, EBM and dark techno (industrial lurches i–bII–i–bVII in power chords). Harmonic minor for witch house (i–iv–V–i). Natural minor for jungle and darkwave. Usual homes when no key is given: E (industrial, darkwave), F (jungle, dark techno), C# (witch house), A (EBM). Darker register by default.
+- Rhythm: industrial = 4/4 hammer with metal rim/tom hits and an 8th-note bass; EBM = the sequenced 16th bass that rests under each kick with an octave flick; jungle = a chopped two-bar break with ghost snares, ride and fills at 170 over a half-time reese; darkwave = driving root/octave/fifth 8ths; witch house = half-time 808 with dragging triplet hats; dark techno = offbeat 16th rumble, open hats, a dub stab.
+- Melody: industrial, EBM and dark techno get a riff (a short cell with the flat second, repeated and answered) instead of a melody; the others use the chord-tone melody in their mode.
+- Sounds (Live 12 Lite factory, first found wins): e.g. industrial Fabrik Kit, Hammer Bass, Metal Pad, Disto Lead; EBM DMX Core Kit, Basic Saw Bass, Plate Stab, Analog Stab Lead; jungle Crisp Kit, Reese Classic, Dark Swell Pad, UK Siren Lead; witch house Unseen Kit, Sub 808 Bass, Digi Noise Choir, Church Bell. Mix: industrial and EBM dry, witch house drowned in reverb. Checked in Live: all six styles loaded their first-choice sounds and wrote every note.
+- Live's track limit: when Live already has 8 tracks (Lite; `LOOKOUT_LIVE_MAX_TRACKS` for other limits), the producer deletes one empty track before adding its own: not a Lookout track, no devices, no session or arrangement clips, default-named ("4-Audio") first. Live never has to refuse, so its "maximum number of tracks" message doesn't come up. It says which track it removed. If nothing is empty, it stops and says so.
+
+### Chopped breaks
+- A "break" part: a break loop from Live's own samples library (e.g. "Break Scatty 174 bpm", "Break Funky 102 bpm", "Break 90s Vinyl 88 bpm", "Breakbeat 134 bpm"; nothing downloaded) in Simpler, put into Slicing mode, warped (Beats) so it follows the song's tempo, and cut into 16th slices. Slice n plays from MIDI note 36 + n.
+- Lookout's AbletonOSC addition gained `/live/simpler/slice [track, device, division]` (returns the slice count and the loop's length in beats), plus `samples`, `clips`, `packs` and `user_library` for `/live/browser/list|load`, and name matching on all words in any order ("funky break" finds "Break Funky 102 bpm").
+- Chopping (`producer::sketch`): the first bar of each 4-bar phrase plays the loop straight; the others re-order whole beats (e.g. 1-2-1-4, 3-2-3-4), repeat one, and the end of each phrase stutters one slice in 32nds. Busier = more chops and stutters. Under a break the kit keeps only its kicks, softer.
+- On by default for jungle; any style gets one with "with breaks" / "chopped" in the request. Changes: "swap the break for the funky break", "chop it up" / "more chops", "no break" (mutes it). Checked in Live: jungle wrote 136 chopped notes over 64 slices and the break track metered about 0.8; swapping to the funky break left one device, re-sliced.
+- Smarter chops (`src/breaks.rs`): `/live/simpler/slice` also returns the loop's file path and each slice's start frame. Lookout reads the file itself (a small AIFF/WAV reader, no extra crates), measures the first 50 ms of each slice in three bands (below ~150 Hz, 150 Hz to 5 kHz, above 5 kHz) plus the jump from just before it, and labels it kick, snare, hat or ghost relative to the loudest slice in each band. Chops then follow groove skeletons ("K.K...S...KK..S." and others): real kick and snare slices go where the pattern says, the loop's own hats and ghosts fill the steps in between, the first bar of each phrase plays straight, and each phrase ends in a fill with snare rolls in 32nds. Sparser uses a two-kick, two-snare skeleton; busier switches skeletons and fills more. A loop with no kick or no snare found falls back to the beat-order chops. The report shows what was heard, e.g. Break Funky 102: "K.K.S...h.K.SK.." per bar (16 kicks, 8 snares in 4 bars); Break 90s Vinyl 88: "K.......S......." (half-time).
+
+### Effects chains
+- `producer::fx(style, part)`: up to two of Live's own audio effects or their presets after each part's instrument, e.g. industrial: Drum Buss Gritty on drums, Gritty Bass, Dirt & Grit + Dark Medium Room on chords, Heavy Tube + Dub Echo on the lead; EBM: Drums Crushed, Analog Clip, 16th Ping Pong; jungle: Drums Room, Drums Overdriven on the break, Soft Shaper on the Reese, Dark Hall, Dub Echo; witch house: Low Sample Rate, 808 Shaper, Tape Flutter + Dark Hall; lofi: Some Dust, Tape Flutter. All in Live Lite, nothing downloaded.
+- On a restyle the producer's effects are swapped for the new style's; any other device on the track (the user's) stays. Plain words: "no effects", "no effects on the bass", "bring back the effects". A style word on its own or "make it witch house" now restyles the sketch (tempo goes to the style's default).
+
+### Arrangement
+- `daw_arrange` / `/arrange` (or "make it a song" through `daw_change`): intro → verse ×2 → chorus ×2 → breakdown → chorus ×2 → outro, with "drop" in place of chorus for jungle, house, dark techno, EBM, industrial and trap. One block = the sketch's length; 4-bar sketches play each section twice as often. 8-bar jungle = 72 bars, 1:41.
+- Each section is built into its own scene (verse = the sketch; intro sparser with no bass or break; drop busier with the lead; breakdown only chords and lead, chords rotated; outro without break and lead), then copied along the arrangement timeline. Only the Lookout tracks' timeline is replaced.
+- AbletonOSC addition: `/live/arrangement/place [track, slot, beat]` (Track.duplicate_clip_to_arrangement), `/live/arrangement/clear [track]`, `/live/app/show ["Arranger"|"Session"]`.
+- Playback: Live resumes from where it last stopped, so the producer starts it and then moves the playhead to 0 (and checks).
+- Pitfall found: deleting a clip from an empty slot makes Live reply with an error that the next query then reads as its answer. `delete_clip` checks `has_clip` first.
+
+### Self-checking mix
+- `daw_check` / `/check` (or "check the mix" through `daw_change`): plays the current section, records what Live sends to an output (WASAPI loopback; `device`, or LOOKOUT_DAW_OUT, or the Windows default) for one loop (6–16 s), and reads every Lookout track's meter about 8 times a second.
+- What it checks: whether the sound pulses at the sketch's tempo (onset-envelope autocorrelation at that beat length vs the strongest one, ✓ at 70% or more; jam::tempo's free guess often lands on 2/3 of a jungle tempo, so the known tempo is tested directly), how much pitched energy is inside the sketch's scale (Goertzel chroma E2–C6 with each frame's median taken out to remove drums, ✓ at 70% or more, naming the strongest out-of-scale note), each part's level against the loudest rhythm part with targets (bass 85%, chords 60%, lead 65%), meters hitting the top, and recording clipping.
+- Fixes: fader nudges (±0.04 or ±0.08, +0.1 for a part barely heard), saved in the session's mix so later changes keep them, up to `passes` (default 2) listens; fix=false reports only. Low end is reported, not acted on: laptop speakers and Windows sound effects can cut the lows before the loopback hears them.
+- The loopback hears the signal after Windows' volume (here peak about 0.02), so absolute loudness and clipping from the recording are only meaningful at full system volume; levels come from Live's own meters.
+- Checked in Live (jungle, Speakers): pulse at 170 ✓ (88–93% fit), 72% in F minor (strongest outside: E), lead 132% of target → −0.04, then balance ✓.
+
+### Transitions
+- `producer::transition(prev, prev_kind, next_kind)`: the last bars of a section replaced on the timeline. Into a chorus or drop, two bars of build: snare roll 8ths → 16ths → 32nds getting louder over kicks, bass pumping the section's last root (an octave up on the last beat), chord stabs speeding up, a lead run climbing the scale. Out of a breakdown, the last beat is silent so the drop lands. Into a calmer section, a one-bar fill: snares on beat 3, toms tumbling down on beat 4. Sections other than the intro and breakdown open on a crash (`Spec.crash`).
+- `arrange` writes each fill into its own scene ("fill verse→drop") and copies it over the end of the section; Live trims the section clip underneath (checked with `/live/arrangement/clips [track]` → start, end, name per clip, a new AbletonOSC addition).
+
+### Per-part mix check
+- After the full listen, `daw_check` (parts=true, default) / `/check` (`/check quick` skips it) solos each part that has a clip in the playing scene for 4–6 s, and reports per part: % in key with the strongest out-of-key note and, under 70%, a sound to swap to ("swap the lead for dub siren"); its share of low end. Then who carries the low end (kick vs bass under 150 Hz), and chords reaching into the bass's range. Solo states are read first and put back. A part counts as silent when Live's own meter stays under 0.02 while it plays alone (the loopback recording is too quiet for an absolute threshold).
+- Only parts with a clip in the current scene are checked (a verse may have no lead), so the balance pass doesn't "fix" an absent part.
+- Checked in Live (jungle verse): drums/break/bass/chords soloed; bass 90% in F minor, chords 78%; kick 2.8× the bass under 150 Hz on laptop speakers.

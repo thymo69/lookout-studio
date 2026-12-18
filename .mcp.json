@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "lookout-studio": {
+      "command": "target/release/lookout-studio.exe",
+      "args": ["--mcp"]
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "name": "LMMS",
+  "exe": ["lmms.exe"],
+  "title": ["lmms"],
+  "source": "LMMS user manual, Key Mappings (docs.lmms.io/user-manual/resources/key-mappings). Free and open source. Space and Home act in the focused editor (Song, Beat+Bassline, Piano Roll, Automation). The page lists no global record, loop, metronome, mixer or quantize key; the FX mixer key is unverified and left out.",
+  "keys": {
+    "play": "space",
+    "return to start": "home",
+    "new project": "ctrl+n",
+    "open project": "ctrl+o",
+    "save": "ctrl+s",
+    "save as": "ctrl+shift+s",
+    "export": "ctrl+e",
+    "undo": "ctrl+z",
+    "redo": "ctrl+y",
+    "beat bassline editor": "f6",
+    "piano roll": "f7",
+    "song editor": "f8",
+    "automation editor": "f9",
+    "project notes": "f10",
+    "controller rack": "f11",
+    "delete": "delete",
+    "quit": "ctrl+q"
+  },
+  "aliases": {
+    "stop": "play", "playback": "play", "play stop": "play", "pause": "play",
+    "beginning": "return to start", "rewind": "return to start",
+    "save project": "save",
+    "render": "export", "export audio": "export", "bounce": "export",
+    "beat editor": "beat bassline editor", "pattern editor": "beat bassline editor", "beats": "beat bassline editor",
+    "midi editor": "piano roll", "note editor": "piano roll",
+    "arranger": "song editor", "arrangement": "song editor", "playlist": "song editor",
+    "automation": "automation editor",
+    "notes": "project notes"
+  },
+  "toggles": ["play", "beat bassline editor", "piano roll", "song editor", "automation editor", "project notes", "controller rack"],
+  "confirm": ["new project", "open project", "export", "delete", "quit"]
+}

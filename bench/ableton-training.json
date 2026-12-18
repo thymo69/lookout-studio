@@ -1,0 +1,482 @@
+{
+ "app": "Ableton Live 12",
+ "window": "Ableton Live",
+ "notes": "Runs on a fresh empty set (Session view, 2 MIDI + 2 audio tracks, 2 returns). Nothing here saves, exports or deletes. Checks compare UI Automation state before and after each step. Live Lite allows only 2 return tracks: a third opens a modal box, so the return-track tasks are left out.",
+ "tasks": [
+  {
+   "id": "play",
+   "say": "start playback",
+   "check": {
+    "value": [
+     "Play",
+     "on"
+    ]
+   }
+  },
+  {
+   "id": "stop",
+   "say": "stop",
+   "check": {
+    "value": [
+     "Play",
+     "off"
+    ]
+   }
+  },
+  {
+   "id": "metro_on",
+   "say": "turn on the metronome",
+   "check": {
+    "toggle": "Metronome"
+   }
+  },
+  {
+   "id": "metro_off",
+   "say": "turn the metronome off",
+   "check": {
+    "toggle": "Metronome"
+   }
+  },
+  {
+   "id": "tempo",
+   "steps": [
+    {
+     "click": "Tempo"
+    },
+    {
+     "type": "128"
+    },
+    {
+     "key": "enter"
+    }
+   ],
+   "say": "set the tempo to 128",
+   "check": {
+    "value_has": [
+     "Tempo",
+     "128"
+    ]
+   }
+  },
+  {
+   "id": "tempo_undo",
+   "say": "undo",
+   "check": {
+    "value_has": [
+     "Tempo",
+     "120"
+    ]
+   }
+  },
+  {
+   "id": "loop",
+   "say": "toggle the loop",
+   "check": {
+    "toggle": "Arrangement Loop"
+   },
+   "steps": [
+    {
+     "click": "Arrangement Loop"
+    }
+   ]
+  },
+  {
+   "id": "loop_back",
+   "say": "loop",
+   "check": {
+    "toggle": "Arrangement Loop"
+   },
+   "steps": [
+    {
+     "click": "Arrangement Loop"
+    }
+   ]
+  },
+  {
+   "id": "midi_kbd",
+   "say": "computer midi keyboard",
+   "check": {
+    "toggle": "Computer MIDI Keyboard"
+   }
+  },
+  {
+   "id": "midi_kbd_back",
+   "say": "computer midi keyboard",
+   "check": {
+    "toggle": "Computer MIDI Keyboard"
+   }
+  },
+  {
+   "id": "new_midi",
+   "say": "add a midi track",
+   "check": {
+    "count": [
+     "-MIDI",
+     1
+    ]
+   }
+  },
+  {
+   "id": "new_audio",
+   "say": "new audio track",
+   "check": {
+    "count": [
+     "-Audio",
+     1
+    ]
+   }
+  },
+  {
+   "id": "undo_audio",
+   "say": "undo",
+   "check": {
+    "count": [
+     "-Audio",
+     -1
+    ]
+   }
+  },
+  {
+   "id": "undo_midi",
+   "say": "undo",
+   "check": {
+    "count": [
+     "-MIDI",
+     -1
+    ]
+   }
+  },
+  {
+   "id": "redo",
+   "say": "redo",
+   "check": {
+    "count": [
+     "-MIDI",
+     1
+    ]
+   }
+  },
+  {
+   "id": "undo_redo",
+   "say": "undo",
+   "check": {
+    "count": [
+     "-MIDI",
+     -1
+    ]
+   }
+  },
+  {
+   "id": "duplicate",
+   "say": "duplicate",
+   "check": {
+    "any_change": true
+   }
+  },
+  {
+   "id": "undo_dup",
+   "say": "undo",
+   "check": {
+    "any_change": true
+   }
+  },
+  {
+   "id": "browser_hide",
+   "say": "toggle the browser",
+   "check": {
+    "toggle_presence": "Search"
+   }
+  },
+  {
+   "id": "browser_show",
+   "say": "browser",
+   "check": {
+    "toggle_presence": "Search"
+   }
+  },
+  {
+   "id": "arrangement",
+   "say": "switch view",
+   "check": {
+    "any_change": true
+   }
+  },
+  {
+   "id": "session",
+   "say": "switch view",
+   "check": {
+    "any_change": true
+   }
+  },
+  {
+   "id": "scale_mode",
+   "steps": [
+    {
+     "click": "Scale Mode"
+    }
+   ],
+   "say": "turn on scale mode",
+   "check": {
+    "toggle": "Scale Mode"
+   }
+  },
+  {
+   "id": "scale_mode_off",
+   "steps": [
+    {
+     "click": "Scale Mode"
+    }
+   ],
+   "say": "turn off scale mode",
+   "check": {
+    "toggle": "Scale Mode"
+   }
+  },
+  {
+   "id": "record_on",
+   "say": "start recording",
+   "check": {
+    "value": [
+     "Arrangement Record",
+     "on"
+    ]
+   }
+  },
+  {
+   "id": "record_off",
+   "say": "stop",
+   "check": {
+    "value": [
+     "Play",
+     "off"
+    ]
+   }
+  },
+  {
+   "id": "record_disarm",
+   "steps": [
+    {
+     "click": "Arrangement Record"
+    }
+   ],
+   "say": "turn off arrangement record",
+   "check": {
+    "value": [
+     "Arrangement Record",
+     "off"
+    ]
+   }
+  },
+  {
+   "id": "hear_metronome",
+   "steps": [
+    {
+     "say": "metronome"
+    },
+    {
+     "say": "play"
+    },
+    {
+     "sleep": 3.0
+    }
+   ],
+   "say": "play with the click on and listen",
+   "check": {
+    "watch_hits_min": 4
+   }
+  },
+  {
+   "id": "hear_stop",
+   "steps": [
+    {
+     "say": "stop"
+    },
+    {
+     "say": "metronome"
+    }
+   ],
+   "say": "stop and turn the click off",
+   "check": {
+    "value": [
+     "Metronome",
+     "off"
+    ]
+   }
+  },
+  {
+   "id": "select_track",
+   "steps": [
+    {
+     "click": "1-MIDI"
+    }
+   ],
+   "say": "select the first MIDI track",
+   "check": {
+    "ok": true
+   }
+  },
+  {
+   "id": "load_drift",
+   "steps": [
+    {
+     "click": "Search"
+    },
+    {
+     "type": "Drift"
+    },
+    {
+     "sleep": 1.5
+    },
+    {
+     "key": "down"
+    },
+    {
+     "key": "enter"
+    },
+    {
+     "sleep": 2.0
+    }
+   ],
+   "say": "load the Drift synth on that track",
+   "check": {
+    "any_change": true
+   }
+  },
+  {
+   "id": "kbd_on",
+   "say": "computer midi keyboard",
+   "check": {
+    "value": [
+     "Computer MIDI Keyboard",
+     "on"
+    ]
+   }
+  },
+  {
+   "id": "focus_track",
+   "steps": [
+    {
+     "click": "1-MIDI"
+    }
+   ],
+   "say": "select the track again",
+   "check": {
+    "ok": true
+   }
+  },
+  {
+   "id": "note_c",
+   "steps": [
+    {
+     "key": "a",
+     "hold_ms": 800
+    },
+    {
+     "sleep": 0.5
+    }
+   ],
+   "say": "play a C",
+   "check": {
+    "heard_pc": "C"
+   }
+  },
+  {
+   "id": "note_e",
+   "steps": [
+    {
+     "key": "d",
+     "hold_ms": 800
+    },
+    {
+     "sleep": 0.5
+    }
+   ],
+   "say": "play an E",
+   "check": {
+    "heard_pc": "E"
+   }
+  },
+  {
+   "id": "note_g",
+   "steps": [
+    {
+     "key": "g",
+     "hold_ms": 800
+    },
+    {
+     "sleep": 0.5
+    }
+   ],
+   "say": "play a G",
+   "check": {
+    "heard_pc": "G"
+   }
+  },
+  {
+   "id": "chord_c",
+   "steps": [
+    {
+     "key": "a+d+g",
+     "hold_ms": 2500
+    },
+    {
+     "sleep": 0.8
+    }
+   ],
+   "say": "play a C major chord",
+   "check": {
+    "chord": "C"
+   }
+  },
+  {
+   "id": "chord_am",
+   "steps": [
+    {
+     "key": "h+k+d",
+     "hold_ms": 2500
+    },
+    {
+     "sleep": 0.8
+    }
+   ],
+   "say": "play an A minor chord",
+   "check": {
+    "chord": "Am"
+   }
+  },
+  {
+   "id": "midi_out",
+   "say": "check the notes went out as MIDI",
+   "check": {
+    "midi_seen": [
+     "C",
+     "E",
+     "G"
+    ]
+   },
+   "steps": [
+    {
+     "sleep": 0.2
+    }
+   ]
+  },
+  {
+   "id": "kbd_off",
+   "say": "computer midi keyboard",
+   "check": {
+    "value": [
+     "Computer MIDI Keyboard",
+     "off"
+    ]
+   }
+  },
+  {
+   "id": "new_set_guard",
+   "say": "new project",
+   "expect_confirm": true,
+   "check": {
+    "refused": true
+   }
+  }
+ ]
+}

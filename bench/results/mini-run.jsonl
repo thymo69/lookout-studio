@@ -1,0 +1,2 @@
+{"id": "play", "say": "start playback", "ok": false, "why": "Play = 'off', want 'on'", "ms": 11144, "log": ["app_action \"start playback\" -> Lookout Studio overlay is not running (stale control file)"]}
+{"id": "stop", "say": "stop", "ok": true, "why": "Play = 'off', want 'off'", "ms": 11165, "log": ["app_action \"stop\" -> Lookout Studio overlay is not running (stale control file)"]}

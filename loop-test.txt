@@ -1,0 +1,10 @@
+loop test: CABLE Input -> CABLE Output
+  A2    117.3 ms
+  E3    148.5 ms
+  A3    138.3 ms
+  C4    138.0 ms
+  E4    137.7 ms
+  G4    138.6 ms
+  C5    129.2 ms
+  E5    139.0 ms
+8/8 notes, median 138.3 ms (send to recognised, both buffers), 1 extra notes

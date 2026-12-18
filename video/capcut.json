@@ -1,0 +1,39 @@
+{
+  "name": "CapCut",
+  "exe": ["capcut.exe"],
+  "title": ["capcut"],
+  "source": "CapCut desktop tutorial (capcut.com/resource/capcut-desktop-tutorial), Windows column; the page says Windows swaps Cmd for Ctrl. Zoom in is left out (needs a literal plus). No mark in/out or add-marker key is listed. Exe name unverified. CapCut has no public automation API.",
+  "keys": {
+    "play": "space",
+    "play reverse": "j",
+    "pause": "k",
+    "play forward": "l",
+    "split": "ctrl+b",
+    "split all tracks": "ctrl+shift+b",
+    "delete": "delete",
+    "ripple delete": "ctrl+shift+d",
+    "undo": "ctrl+z",
+    "redo": "ctrl+shift+z",
+    "zoom out": "ctrl+-",
+    "zoom to fit": "shift+z",
+    "main track magnet": "p",
+    "snapping": "n",
+    "export": "ctrl+e",
+    "return to start": "home",
+    "go to end": "end"
+  },
+  "aliases": {
+    "stop": "play", "playback": "play", "play pause": "play",
+    "rewind": "play reverse", "reverse": "play reverse",
+    "forward": "play forward", "fast forward": "play forward",
+    "split at playhead": "split", "cut at playhead": "split", "razor": "split", "blade": "split", "split clip": "split",
+    "delete gap": "ripple delete", "delete and close gap": "ripple delete",
+    "fit": "zoom to fit", "fit timeline": "zoom to fit", "show all": "zoom to fit",
+    "magnet": "main track magnet",
+    "snap": "snapping", "auto snapping": "snapping",
+    "render": "export", "export video": "export",
+    "beginning": "return to start"
+  },
+  "toggles": ["play", "main track magnet", "snapping"],
+  "confirm": ["delete", "ripple delete", "export"]
+}

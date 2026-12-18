@@ -1,0 +1,33 @@
+{
+  "name": "Bitwig Studio",
+  "exe": ["bitwig studio.exe"],
+  "title": ["bitwig studio"],
+  "source": "UNVERIFIED for Bitwig 5: no official Bitwig page found with a default key table (the user guide only points to Dashboard > Settings > Shortcuts). Keys below come from third-party lists: muted.io Bitwig keyboard shortcuts (states Bitwig 3.3) and create.routenote.com (space play/stop). Track-insert keys are left out because the two lists disagree. Exe name unverified. Check each key in Settings > Shortcuts and edit this file.",
+  "keys": {
+    "play": "space",
+    "split": "ctrl+e",
+    "quantize": "q",
+    "quantize options": "alt+q",
+    "zoom to fit": "z",
+    "duplicate": "ctrl+d",
+    "duplicate time": "ctrl+shift+d",
+    "mixer": "m",
+    "editor": "e",
+    "insert from library": "b",
+    "commander": "ctrl+enter",
+    "export": "ctrl+shift+b"
+  },
+  "aliases": {
+    "stop": "play", "playback": "play", "play stop": "play",
+    "cut at cursor": "split", "split at cursor": "split", "split clip": "split",
+    "quantise": "quantize",
+    "fit": "zoom to fit", "show all": "zoom to fit",
+    "mix": "mixer",
+    "detail editor": "editor", "piano roll": "editor", "note editor": "editor",
+    "browser": "insert from library", "library": "insert from library",
+    "command palette": "commander", "search commands": "commander",
+    "export audio": "export", "render": "export", "bounce": "export"
+  },
+  "toggles": ["play", "mixer", "editor"],
+  "confirm": ["export"]
+}

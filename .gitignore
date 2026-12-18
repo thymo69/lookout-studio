@@ -1,0 +1,13 @@
+/target
+# runtime log of every Act step (can contain what was typed)
+act-log.txt
+# screenshots of a real desktop: regenerate locally with `lookout --dump bench/ground/NAME`
+bench/ground/*.png
+# local model files
+*.gguf
+# race logs record real window text from the test machine
+bench/results/race.jsonl
+# shows part of a real chat window behind the overlay
+bench/results/input-line.png
+# recordings made by tests or the mix check
+*.wav

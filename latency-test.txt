@@ -1,0 +1,24 @@
+latency test at 48000 Hz, window 1024, hop 128
+  E2   detected after  45.3 ms
+  A2   detected after  22.7 ms
+  E3   detected after  24.0 ms
+  A3   detected after  22.7 ms
+  C4   detected after  21.3 ms
+  E4   detected after  22.7 ms
+  G4   detected after  21.3 ms
+  C5   detected after  20.0 ms
+  E5   detected after  18.7 ms
+  A5   detected after  17.3 ms
+10/10 notes, mean 23.6 ms (+ device buffer)
+latency test at 44100 Hz, window 1024, hop 128
+  E2   detected after  49.3 ms
+  A2   detected after  25.4 ms
+  E3   detected after  24.6 ms
+  A3   detected after  23.8 ms
+  C4   detected after  23.0 ms
+  E4   detected after  25.2 ms
+  G4   detected after  24.4 ms
+  C5   detected after  20.7 ms
+  E5   detected after  20.0 ms
+  A5   detected after  19.2 ms
+10/10 notes, mean 25.6 ms (+ device buffer)

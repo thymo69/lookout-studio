@@ -1,0 +1,2 @@
+Mist layers generated locally with FLUX.1-schnell (Apache-2.0) in ComfyUI, prompt: "wisps of dense eerie fog and misty clouds drifting in darkness, volumetric mist, soft grey smoke tendrils on a pure black background", seed 2026; brightness turned into alpha with an edge mask.
+density.png packs the four fog layers (raw density, no edge mask) into R, G, B and A for the smoke shader (src/smoke.wgsl).

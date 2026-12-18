@@ -1,0 +1,40 @@
+{
+  "name": "Divinity: Original Sin Enhanced Edition",
+  "exe": ["eocapp.exe"],
+  "title": ["dos ee", "divinity: original sin"],
+  "source": "default PC bindings (magicgameworld.com DOS1 controls list); rebind in-game and edit this file if yours differ",
+  "keys": {
+    "inventory": "i",
+    "skills": "k",
+    "journal": "l",
+    "map": "m",
+    "game menu": "escape",
+    "sneak mode": "c",
+    "tactical camera": "b",
+    "combat mode": "tab",
+    "end turn": "space",
+    "quicksave": "f5",
+    "quickload": "f8",
+    "center camera": "home",
+    "zoom in": "pageup",
+    "zoom out": "pagedown",
+    "close windows": "escape"
+  },
+  "aliases": {
+    "bag": "inventory", "bags": "inventory", "backpack": "inventory", "items": "inventory", "equipment": "inventory",
+    "skillbook": "skills", "skill book": "skills", "spellbook": "skills", "spells": "skills", "abilities": "skills",
+    "quest journal": "journal", "quests": "journal", "quest log": "journal", "quest book": "journal",
+    "world map": "map", "the map": "map", "minimap": "map",
+    "menu": "game menu", "pause menu": "game menu", "main menu": "game menu", "options": "game menu",
+    "sneak": "sneak mode", "stealth": "sneak mode", "crouch": "sneak mode",
+    "tactical view": "tactical camera", "top down camera": "tactical camera",
+    "combat": "combat mode", "fight mode": "combat mode",
+    "pass turn": "end turn", "skip turn": "end turn",
+    "quick save": "quicksave", "save the game": "quicksave", "save game": "quicksave",
+    "quick load": "quickload", "load last save": "quickload",
+    "camera": "center camera", "recenter camera": "center camera",
+    "all windows": "close windows", "everything": "close windows", "all panels": "close windows"
+  },
+  "toggles": ["inventory", "skills", "journal", "map", "game menu", "sneak mode", "tactical camera", "combat mode"],
+  "confirm": ["quickload", "end turn"]
+}
