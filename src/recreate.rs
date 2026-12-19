@@ -155,6 +155,84 @@ impl BarChord {
 /// With the song's key known, a chord that leaves the key needs clearly stronger evidence: in a
 /// D major song a C natural heard faintly over an A chord doesn't turn it into A minor, while a
 /// real C major chord (with the bass on C) still reads as C.
+const KEY_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const MAJOR_PROFILE: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const MINOR_PROFILE: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+/// How well each of the 24 keys explains the notes heard, highest first: (tonic, minor, score).
+/// Two kinds of evidence: the notes' pitch classes against the Krumhansl key profiles (bass
+/// counted more, most of all on the downbeat), and what the bar chords do in that key. Bars on
+/// the home chord count most, then the V chord (a major V in a minor key is its giveaway: the
+/// raised 7th), then IV/iv; a chord with notes from outside the key counts against it.
+/// The key the audio suggested (`hint`) gets a small nudge.
+pub fn key_scores(parts: &[(&'static str, Vec<Note>)], bars: usize, hint: Option<(u8, bool)>) -> Vec<(u8, bool, f32)> {
+    let mut hist = [0.0f32; 12];
+    for (name, notes) in parts.iter().filter(|p| p.0 != "drums") {
+        for n in notes {
+            let w = match *name {
+                "bass" => 1.5 + if (n.start % 4.0) < 0.15 { 1.0 } else { 0.0 },
+                "lead" => 0.7,
+                _ => 1.0,
+            };
+            hist[(n.pitch % 12) as usize] += n.dur.min(4.0) * w;
+        }
+    }
+    let triads = bar_triads(parts, bars, None);
+    let heard = triads.iter().flatten().count().max(1) as f32;
+    let corr = |prof: &[f32; 12], tonic: usize| -> f32 {
+        let x: Vec<f32> = (0..12).map(|pc| hist[pc]).collect();
+        let y: Vec<f32> = (0..12).map(|pc| prof[(pc + 12 - tonic) % 12]).collect();
+        let (mx, my) = (x.iter().sum::<f32>() / 12.0, y.iter().sum::<f32>() / 12.0);
+        let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+        for i in 0..12 {
+            sxy += (x[i] - mx) * (y[i] - my);
+            sxx += (x[i] - mx).powi(2);
+            syy += (y[i] - my).powi(2);
+        }
+        if sxx <= 0.0 { 0.0 } else { sxy / (sxx * syy).sqrt() }
+    };
+    let mut out = Vec::with_capacity(24);
+    for tonic in 0..12u8 {
+        for minor in [false, true] {
+            let mut func = 0.0;
+            for c in triads.iter().flatten() {
+                let deg = (c.root + 12 - tonic) % 12;
+                if deg == 0 && c.minor == minor {
+                    func += 0.6; // the home chord
+                } else if deg == 7 && !c.minor {
+                    func += 0.3; // V
+                } else if deg == 5 && c.minor == minor {
+                    func += 0.1; // iv / IV
+                }
+                // harmonic minor: the major V is in the key
+                let inside = c.tones().iter().all(|t| in_key(*t, tonic, minor) || (minor && deg == 7 && !c.minor));
+                if !inside {
+                    func -= 0.5;
+                }
+            }
+            let mut score = corr(if minor { &MINOR_PROFILE } else { &MAJOR_PROFILE }, tonic as usize) + func / heard;
+            if hint == Some((tonic, minor)) {
+                score += 0.08;
+            }
+            out.push((tonic, minor, score));
+        }
+    }
+    out.sort_by(|a, b| b.2.total_cmp(&a.2));
+    out
+}
+
+/// The song's key from what was heard (see `key_scores`), named like "A minor".
+pub fn key_from_parts(parts: &[(&'static str, Vec<Note>)], bars: usize, hint: Option<(u8, bool)>) -> (u8, bool, String) {
+    let s = key_scores(parts, bars, hint);
+    match s.first() {
+        Some(&(t, m, _)) if parts.iter().any(|p| p.0 != "drums" && !p.1.is_empty()) => (t, m, format!("{} {}", KEY_NAMES[t as usize], if m { "minor" } else { "major" })),
+        _ => match hint {
+            Some((t, m)) => (t, m, format!("{} {}", KEY_NAMES[t as usize % 12], if m { "minor" } else { "major" })),
+            None => (0, true, "unclear".into()),
+        },
+    }
+}
+
 pub fn bar_triads(parts: &[(&'static str, Vec<Note>)], bars: usize, key: Option<(u8, bool)>) -> Vec<Option<BarChord>> {
     (0..bars)
         .map(|bar| {
@@ -484,8 +562,9 @@ pub fn best_loop(h: &Heard, bars: Option<usize>) -> (usize, usize, f32) {
         }
         if weight > 0.0 { Some(sum / weight) } else { None }
     };
-    // the first and last bars are usually cut off by when the recording started and stopped
-    let (lo, hi) = if total >= 6 { (1, total - 1) } else { (0, total) };
+    // the last bar is usually cut off where the recording stopped (a cut-off first bar just has
+    // fewer notes, which scores it down on its own)
+    let (lo, hi) = if total >= 6 { (0, total - 1) } else { (0, total) };
     let lens: Vec<usize> = match bars {
         Some(b) => vec![b.clamp(1, total)],
         None => [16usize, 8, 4, 2, 1].into_iter().filter(|&l| l <= hi - lo).collect(),
@@ -544,8 +623,16 @@ pub fn best_loop(h: &Heard, bars: Option<usize>) -> (usize, usize, f32) {
     let home = |from: usize| {
         h.chords.get(from).is_some_and(|c| c.starts_with(&tonic) && !c[tonic.len()..].starts_with(['#', 'b', '♯', '♭']))
     };
+    // (starting on the home chord is worth a little similarity: up to 0.08)
     let near: Vec<&(usize, usize, f32)> = all.iter().filter(|x| x.1 == len && x.2 >= top - 0.03).collect();
-    **near.iter().filter(|x| home(x.0)).min_by_key(|x| x.0).or(near.iter().min_by_key(|x| x.0)).unwrap_or(&&(0, len, top))
+    // the first bar of the home chord, not the second of a pair
+    let arrives = |from: usize| home(from) && (from == 0 || !home(from - 1));
+    let mut homes: Vec<&(usize, usize, f32)> = all.iter().filter(|x| x.1 == len && x.2 >= top - 0.08 && arrives(x.0)).collect();
+    if homes.is_empty() {
+        homes = all.iter().filter(|x| x.1 == len && x.2 >= top - 0.08 && home(x.0)).collect();
+    }
+    // an arrival we heard the bar before is surer than one at the very start of the recording
+    **homes.iter().min_by_key(|x| (x.0 == 0, x.0)).or(near.iter().min_by_key(|x| x.0)).unwrap_or(&&(0, len, top))
 }
 
 /// Cut `h` down to one seamless loop (see `best_loop`): notes moved to start at 0, a hit played a
@@ -586,6 +673,37 @@ pub fn seamless(h: &Heard, bars: Option<usize>) -> Heard {
     out.bars = len;
     out.secs = span * 60.0 / h.bpm.max(1.0);
     out.name = format!("{} (bars {}–{})", h.name, from + 1, from + len);
+    // a loop turns round on itself, so it can start anywhere in it: start where the home chord
+    // arrives (a recording too short to hold the loop from there still gets it right)
+    let tonic = h.key_name.split_whitespace().next().unwrap_or("").to_string();
+    let home = |c: &String| c.starts_with(&tonic) && !c[tonic.len()..].starts_with(['#', 'b', '♯', '♭']) && !tonic.is_empty();
+    let n = out.chords.len();
+    let arrives = |j: usize| home(&out.chords[j]) && !home(&out.chords[(j + n - 1) % n]);
+    if n > 1 && !arrives(0) {
+        if let Some(j) = (1..n).find(|&j| arrives(j)) {
+            let shift = j as f32 * 4.0;
+            for (part, notes) in out.parts.iter_mut() {
+                let mut v = Vec::new();
+                for x in notes.iter() {
+                    let end = x.start + x.dur;
+                    let start = (x.start - shift).rem_euclid(span);
+                    if x.start < shift && end > shift + 0.05 {
+                        // rings across the new start: its tail opens the loop, its head closes it
+                        if *part != "drums" {
+                            v.push(Note { start: 0.0, dur: end - shift, ..*x });
+                        }
+                        v.push(Note { start, dur: (shift - x.start - 0.01).max(0.05), ..*x });
+                    } else {
+                        v.push(Note { start, dur: x.dur.min(span - start - 0.01).max(0.05), ..*x });
+                    }
+                }
+                v.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+                *notes = v;
+            }
+            out.chords.rotate_left(j);
+            out.name = format!("{} (bars {}–{}, from bar {})", h.name, from + 1, from + len, from + j + 1);
+        }
+    }
     out
 }
 
@@ -774,7 +892,7 @@ fn heard_from(clip: &AudioClip, t: &TempoEstimate, swing: Option<f32>, d: &DrumT
     let mut parts = notes_from(d, b, m);
     tidy(&mut parts);
     let bars = d.bars().max(1);
-    let (root, minor, key_name) = k.unwrap_or((0, true, "unclear".into()));
+    let (root, minor, key_name) = key_from_parts(&parts, bars, k.as_ref().map(|k| (k.0 % 12, k.1)));
     Heard {
         name: clip.name.clone(),
         secs: clip.duration(),
@@ -948,6 +1066,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_key_comes_from_what_the_chords_do() {
+        // Am Am F F G G E E (the E major is A minor's V): not C major, not E minor
+        let n = |pitch: u8, start: f32, dur: f32| Note { pitch, start, dur, vel: 100 };
+        let prog: [(u8, [u8; 3]); 8] = [(45, [57, 60, 64]), (45, [57, 60, 64]), (41, [53, 57, 60]), (41, [53, 57, 60]), (43, [55, 59, 62]), (43, [55, 59, 62]), (40, [56, 59, 64]), (40, [56, 59, 64])];
+        let (mut bass, mut chords) = (Vec::new(), Vec::new());
+        for (bar, (b, tri)) in prog.iter().enumerate() {
+            let at = bar as f32 * 4.0;
+            bass.push(n(*b, at, 2.0));
+            bass.push(n(*b, at + 2.0, 2.0));
+            for p in tri {
+                chords.push(n(*p, at, 4.0));
+            }
+        }
+        let parts = vec![("drums", vec![]), ("bass", bass), ("chords", chords), ("lead", vec![])];
+        // even when the audio leans to the relative major
+        let (t, m, name) = key_from_parts(&parts, 8, Some((0, false)));
+        assert_eq!((t, m), (9, true), "heard {name}");
+        // and a plain C major I-IV-V-I stays C major
+        let prog = [(48u8, [60u8, 64, 67]), (41, [53, 57, 60]), (43, [55, 59, 62]), (48, [60, 64, 67])];
+        let (mut bass, mut chords) = (Vec::new(), Vec::new());
+        for (bar, (b, tri)) in prog.iter().enumerate() {
+            bass.push(n(*b, bar as f32 * 4.0, 4.0));
+            for p in tri {
+                chords.push(n(*p, bar as f32 * 4.0, 4.0));
+            }
+        }
+        let parts = vec![("bass", bass), ("chords", chords)];
+        assert_eq!(key_from_parts(&parts, 4, Some((9, true))).2, "C major");
+    }
+
+    #[test]
     fn a_rebuild_is_one_seamless_loop() {
         // 2 bars of a sparse intro, then a 4-bar groove repeated 3 times (14 bars, as heard)
         let n = |pitch: u8, start: f32, dur: f32| Note { pitch, start, dur, vel: 100 };
@@ -988,6 +1137,24 @@ mod tests {
         assert_eq!(l.chords.len(), 4);
         // asked for 8 bars: 8 it is
         assert_eq!(seamless(&h, Some(8)).bars, 8);
+        // the home chord arrives mid-loop: the loop is turned to start there, notes and all
+        let mut h2 = h.clone();
+        h2.key_name = "F major".into();
+        // the groove's bass is A F C G from bar 3: name its chords to match
+        h2.chords = (0..14).map(|i| ["Am", "F", "C", "G"][(i + 2) % 4].to_string()).collect();
+        let r = seamless(&h2, Some(4));
+        assert_eq!(r.chords.first().map(|c| c.as_str()), Some("F"), "{:?}", r.chords);
+        let bass = &r.parts[1].1;
+        assert!(bass.iter().all(|x| x.start >= 0.0 && x.start + x.dur <= 16.0 + 1e-3));
+        assert_eq!(bass.first().map(|x| x.pitch), Some(41), "the bass bar that belongs to the home chord comes first");
+        // the whole heard stretch is one loop, and F only arrives in its third bar: turn it
+        let mut h3 = h2.clone();
+        h3.bars = 4;
+        h3.parts = vec![("drums", vec![]), ("bass", (0..4).map(|b| n([45u8, 43, 41, 40][b], b as f32 * 4.0, 4.0)).collect())];
+        h3.chords = ["Am", "G", "F", "E"].iter().map(|c| c.to_string()).collect();
+        let r = seamless(&h3, Some(4));
+        assert_eq!(r.chords, ["F", "E", "Am", "G"]);
+        assert_eq!(r.parts[1].1.iter().map(|x| (x.pitch, x.start)).collect::<Vec<_>>(), [(41, 0.0), (40, 4.0), (45, 8.0), (43, 12.0)]);
     }
 
     #[test]
@@ -1156,6 +1323,7 @@ mod tests {
         let ls = seamless(&hs, None);
         println!("30 s: heard {} bars, loop {} ({} bars), chords {:?}", hs.bars, ls.name, ls.bars, ls.chords);
         assert_eq!(ls.bars, 8, "30 s is enough to find the 8-bar phrase");
+        assert!(ls.chords.first().is_some_and(|c| c == "Am") && ls.chords.get(1).is_some_and(|c| c == "Am"), "the loop starts where the home chord arrives: {:?}", ls.chords);
         let l = seamless(&h, None);
         println!("heard {} bars at {:.1} BPM, key {}; all chords {:?}", h.bars, h.bpm, h.key_name, h.chords);
         println!("loop: {} ({} bars), chords {:?}", l.name, l.bars, l.chords);

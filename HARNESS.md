@@ -318,3 +318,11 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   Options → "Rebuild listens for" (15 s to 2 min; 45 s by default, kept until Lookout quits).
 - Offline check: `NOISENERD_DEMO=…/noisenerd/demo cargo test --release the_demo_song_loops -- --ignored --nocapture`
   (the demo, started 1.3 s in and run three times round, gives an 8-bar loop).
+- The key comes from what was heard, not only the audio (`key_scores`): the notes' pitch
+  classes against the Krumhansl profiles (bass counted more, most on the downbeat), plus what the
+  bar chords do in each key. The home chord counts most, then V (a major V marks a minor key),
+  then IV/iv; chords with out-of-key notes count against. The audio's guess is a small nudge.
+  The demo (Am Am F F G G E E) now reads A minor; it read E minor or C major before.
+- The loop starts where the home chord arrives (its first bar, not the second of a pair). If the
+  recording is too short to hold the loop from there, the loop is turned round on itself so it
+  does; notes ringing across the turn are split.
