@@ -1070,6 +1070,9 @@ pub struct Session {
     /// PUMP_OFF for none ("more pump", "less pump", "no sidechain")
     #[serde(default)]
     pub pump: i8,
+    /// the song laid out in Session View: (scene, beats it plays for), in order
+    #[serde(default)]
+    pub song: Vec<(usize, f32)>,
 }
 
 pub const PUMP_OFF: i8 = -9;
@@ -1176,7 +1179,7 @@ pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32
 
 impl Session {
     pub fn new(spec: Spec, slot: usize) -> Session {
-        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0 }
+        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new() }
     }
     fn path() -> std::path::PathBuf {
         crate::control::info_path().with_file_name("producer.json")
@@ -1953,6 +1956,164 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
     (s, out)
 }
 
+/// Build the whole song in Session View: one scene per section, top to bottom in the order of
+/// `song_form` (intro, verse, chorus/drop, breakdown, chorus/drop, outro), named "1 intro · 8
+/// bars" and so on, below whatever is already there. Parts that sit a section out get no clip.
+/// Live's API has no follow actions, so Lookout plays it through itself (`play_song`).
+pub fn session_song(sess: &mut Session, play: bool) -> anyhow::Result<String> {
+    let form = song_form(&sess.spec);
+    let bars = sess.spec.bars;
+    let first = {
+        let d = Daw::connect()?;
+        d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0).max(0) as usize
+    };
+    let mut order = Vec::new();
+    let mut lines = Vec::new();
+    for (i, (kind, blocks)) in form.iter().enumerate() {
+        let slot = first + i;
+        let (spec, out) = section_spec(&sess.spec, kind);
+        let mut tmp = sess.clone();
+        tmp.spec = spec;
+        tmp.slot = slot;
+        tmp.sections.push((slot, kind.to_string()));
+        // build() opens its own connection to Live (one reply port), so ours waits
+        build(&tmp, false, true)?;
+        let d = Daw::connect()?;
+        for part in out {
+            if let Ok(Some(t)) = find_track(&d, &format!("Lookout {part}")) {
+                delete_clip(&d, t, slot);
+            }
+        }
+        let len = blocks * bars;
+        let _ = d.query("/live/scene/set/name", &[Arg::Int(slot as i32), Arg::Str(format!("{} {kind} · {len} bars", i + 1))]);
+        sess.sections.push((slot, kind.to_string()));
+        order.push((slot, len as f32 * 4.0));
+        lines.push(format!("  scene {}: {kind}, {len} bars{}", slot + 1, if out.is_empty() { String::new() } else { format!(" (no {})", out.join(", ")) }));
+    }
+    sess.slot = first + 1; // the verse: what "make it darker" and friends change next
+    sess.song = order.clone();
+    let total: f32 = order.iter().map(|x| x.1).sum();
+    let secs = total * 60.0 / sess.spec.bpm;
+    let d = Daw::connect()?;
+    let _ = d.send("/live/app/show", &[Arg::Str("Session".into())]);
+    let mut report = vec![format!(
+        "built the song in Session View: {} {}, {} scenes from scene {}, {} bars, {}:{:02}",
+        sess.spec.key_name(),
+        sess.spec.style.name(),
+        order.len(),
+        first + 1,
+        (total / 4.0).round() as usize,
+        secs as u32 / 60,
+        secs as u32 % 60
+    )];
+    report.extend(lines);
+    if play {
+        play_song(order);
+        report.push("  playing it through from the top (say \"stop\" to stop, \"play the song\" to hear it again)".into());
+    }
+    Ok(report.join("\n"))
+}
+
+static SONG_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Stop a song that `play_song` is playing through (the scenes stop where they are).
+pub fn stop_song() {
+    SONG_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// When to fire the next scene: two beats before the boundary, so Live's launch quantize
+/// (a bar) starts it right on it. Returns the index of the scene that should be launched by song
+/// time `t` (beats since the song started), or None once the song is over.
+pub fn song_cue(order: &[(usize, f32)], t: f32) -> Option<usize> {
+    let mut edge = 0.0;
+    for (i, (_, len)) in order.iter().enumerate() {
+        edge += len;
+        if t < edge - 2.0 {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Play a Session View song through: fire the first scene from the top, then each next one on
+/// time, and stop the clips at the end. Runs on its own thread; `stop_song` or stopping Live
+/// ends it.
+pub fn play_song(order: Vec<(usize, f32)>) {
+    use std::sync::atomic::Ordering;
+    if order.is_empty() {
+        return;
+    }
+    let run = SONG_RUN.fetch_add(1, Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        let Ok(d) = Daw::connect() else { return };
+        let _ = d.send("/live/song/stop_all_clips", &[]);
+        let _ = d.send("/live/song/stop_playing", &[]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = d.send("/live/song/set/current_song_time", &[Arg::Float(0.0)]);
+        let _ = d.send("/live/scene/fire", &[Arg::Int(order[0].0 as i32)]);
+        drop(d);
+        // the song's own clock: Live's beat position when the first scene started. Between looks
+        // at Live (every couple of seconds, so its one reply port stays free for everything
+        // else) the position is counted on from the tempo.
+        let mut start: Option<f32> = None;
+        let mut fired = 0usize;
+        let mut tries = 0;
+        let mut seen: Option<(std::time::Instant, f32, f32)> = None; // (when, beat, beats per second)
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if SONG_RUN.load(Ordering::Relaxed) != run {
+                return;
+            }
+            let stale = seen.is_none_or(|x| x.0.elapsed().as_secs_f32() > 2.0);
+            if stale {
+                let look = Daw::connect().ok().and_then(|d| {
+                    let now = d.query_for("/live/song/get/current_song_time", &[], std::time::Duration::from_millis(300)).ok()?.first()?.as_f32()?;
+                    let playing = d.query_for("/live/song/get/is_playing", &[], std::time::Duration::from_millis(300)).ok()?.first()?.as_i32()? != 0;
+                    let bpm = d.query_for("/live/song/get/tempo", &[], std::time::Duration::from_millis(300)).ok()?.first()?.as_f32()?;
+                    Some((now, playing, bpm))
+                });
+                match look {
+                    Some((now, playing, bpm)) => {
+                        if start.is_none() {
+                            if playing {
+                                start = Some((now / 4.0).floor() * 4.0);
+                            } else {
+                                tries += 1;
+                                if tries > 40 {
+                                    return; // never started
+                                }
+                                continue;
+                            }
+                        } else if !playing {
+                            return; // stopped in Live
+                        }
+                        seen = Some((std::time::Instant::now(), now, bpm / 60.0));
+                    }
+                    None => continue,
+                }
+            }
+            let (Some(s), Some((at, beat, bps))) = (start, seen) else { continue };
+            let now = beat + at.elapsed().as_secs_f32() * bps;
+            match song_cue(&order, now - s) {
+                Some(i) if i > fired => {
+                    fired = i;
+                    if let Ok(d) = Daw::connect() {
+                        let _ = d.send("/live/scene/fire", &[Arg::Int(order[i].0 as i32)]);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    // the end: stop the clips on the last bar line (quantized like a launch)
+                    if let Ok(d) = Daw::connect() {
+                        let _ = d.send("/live/song/stop_all_clips", &[]);
+                    }
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// Lay the sketch out as a whole song on Live's arrangement timeline: each section is built into
 /// its own scene (verse = the sketch), then its clips are copied along the timeline in the order
 /// of `song_form`. Replaces what was on the Lookout tracks' timeline; other tracks are untouched.
@@ -2444,6 +2605,17 @@ mod tests {
         assert!(!wants_sketch("listen to this track and make a jam in ableton"));
         assert!(!wants_sketch("what note is this"));
         assert!(!wants_sketch("/sketch lofi"));
+    }
+
+    #[test]
+    fn a_session_song_fires_each_scene_two_beats_early() {
+        let order = [(4, 32.0), (5, 64.0), (6, 32.0)];
+        assert_eq!(song_cue(&order, 0.0), Some(0));
+        assert_eq!(song_cue(&order, 29.9), Some(0));
+        assert_eq!(song_cue(&order, 30.0), Some(1), "two beats before bar 9");
+        assert_eq!(song_cue(&order, 93.9), Some(1));
+        assert_eq!(song_cue(&order, 94.0), Some(2));
+        assert_eq!(song_cue(&order, 126.0), None, "and stops at the end");
     }
 
     #[test]

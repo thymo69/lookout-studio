@@ -138,7 +138,19 @@ impl Daw {
         let out = UdpSocket::bind("127.0.0.1:0")?;
         out.connect(("127.0.0.1", SEND_PORT))?;
         // only one program can hear the replies; if another has the port we can still send
-        let replies = UdpSocket::bind(("127.0.0.1", REPLY_PORT)).ok();
+        // (a moment's wait if someone else is using it for a quick question, such as the song
+        // conductor checking the time)
+        let mut replies = None;
+        for i in 0..6 {
+            match UdpSocket::bind(("127.0.0.1", REPLY_PORT)) {
+                Ok(s) => {
+                    replies = Some(s);
+                    break;
+                }
+                Err(_) if i < 5 => std::thread::sleep(Duration::from_millis(40)),
+                Err(_) => {}
+            }
+        }
         if let Some(r) = &replies {
             r.set_read_timeout(Some(Duration::from_millis(50)))?;
         }

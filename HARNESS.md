@@ -335,3 +335,18 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - Click the orb: the line opens ready to type (like Ctrl+Alt+K) and stays until sent or Esc.
   Click the line: it takes the keyboard. Hovering the orb still only peeks.
 - Esc closes the line and clears what was typed.
+
+## "Make a song" builds the whole song in Session View
+
+- "make a song", "make a dark techno song", `/song dark techno`: a new sketch, then the whole song
+  as scenes below what's already in the set, top to bottom in song order: intro, verse,
+  chorus/drop, breakdown, chorus/drop, outro. Each is named like "3 drop · 16 bars"; parts that
+  sit a section out get no clip. "turn it into a song" does the same for the current sketch.
+- Live's API has no clip or scene follow actions (checked: Live 12 Lite's Clip has none), so
+  Lookout plays the song through itself (`producer::play_song`). It fires the first scene from
+  the top, then each next one two beats before its boundary, so the 1-bar launch quantize starts
+  it on the bar, and stops the clips at the end. It reads Live's position and tempo about every 2
+  s and counts on in between, so Live's one reply port stays free. "play the song" plays it
+  again; "stop" or stopping Live ends it.
+- The old timeline layout is still there: "put it on the timeline", `/arrange`, `/timeline`.
+- Checked in Live: 6 scenes built; the drums track went intro → verse at beat ~32 as planned.
