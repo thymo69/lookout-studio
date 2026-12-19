@@ -1027,6 +1027,15 @@ impl Overlay {
     /// shares, Lookout's own vision, test captures), so what you type is only seen once it's sent.
     #[allow(deprecated)]
     fn pill(&mut self, ctx: &egui::Context, screen: Rect, t: f32, _acting: bool) {
+        // clicking the orb opens the line ready to type, like the hotkey: it stays until sent or
+        // closed (hovering still only peeks)
+        let clicked = ctx.input(|i| i.pointer.primary_pressed());
+        if clicked && self.shared.show.load(Ordering::Relaxed) && self.orb_rect.expand(6.0).contains(self.cursor) {
+            self.shared.ask_open.store(true, Ordering::Relaxed);
+            self.hover_open = false;
+            self.hover_left = None;
+            self.focus_req = true;
+        }
         let want = self.shared.ask_open.load(Ordering::Relaxed) && self.shared.show.load(Ordering::Relaxed);
         crate::cozy::WANTED.store(self.shared.pending.lock().unwrap().is_some(), Ordering::Relaxed);
         if want && !self.was_ask {
@@ -1053,6 +1062,12 @@ impl Overlay {
         let (w, h) = (LINE_W / ppp, LINE_H / ppp);
         let top = self.panel_top.max(screen.min.y + 24.0);
         let pos = Pos2::new(screen.center().x - w / 2.0, top);
+        // a click on the line (caught by the overlay, see update_passthrough) gives it the keys;
+        // Windows lets a click move focus where a mere hover often can't
+        if clicked && self.line_rect.expand(10.0).contains(self.cursor) {
+            self.focus_req = true;
+            self.hover_focused = true;
+        }
         let id = egui::ViewportId::from_hash_of("lookout-line");
         let builder = egui::ViewportBuilder::default()
             .with_title(LINE_TITLE)
@@ -1107,6 +1122,8 @@ impl Overlay {
                 }
             }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                // Esc means never mind: close and forget the draft
+                self.input.clear();
                 shared.ask_open.store(false, Ordering::Relaxed);
             }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1255,7 +1272,15 @@ impl Overlay {
         let ok = unsafe { GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd as _, &mut pt) != 0 };
         let ppp = ctx.pixels_per_point();
         self.cursor = if ok { Pos2::new(pt.x as f32 / ppp, pt.y as f32 / ppp) } else { Pos2::new(-1.0, -1.0) };
-        let over = ok && self.shared.show.load(Ordering::Relaxed) && self.pill_rect.expand(8.0).contains(self.cursor);
+        // the line's own window is cut to nothing (it only takes keys), so while the line is open
+        // the overlay catches the pointer over it: a click there is a click on the line, not on
+        // Ableton underneath
+        let line_open = self.shared.ask_open.load(Ordering::Relaxed) && self.line_rect.is_positive();
+        let over = ok
+            && self.shared.show.load(Ordering::Relaxed)
+            && (self.pill_rect.expand(8.0).contains(self.cursor)
+                || self.orb_rect.expand(6.0).contains(self.cursor)
+                || (line_open && self.line_rect.expand(10.0).contains(self.cursor)));
         let want = !over;
         if want != self.passthrough {
             ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(want));

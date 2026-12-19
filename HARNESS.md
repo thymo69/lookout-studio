@@ -326,3 +326,12 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - The loop starts where the home chord arrives (its first bar, not the second of a pair). If the
   recording is too short to hold the loop from there, the loop is turned round on itself so it
   does; notes ringing across the turn are split.
+
+## Clicking the orb or the line
+
+- The line's own window is cut to nothing (it only takes keys), so clicks used to fall through
+  to the app underneath (usually Ableton), which took the keyboard back. Now the overlay catches
+  the pointer over the orb and, while the line is open, over the line.
+- Click the orb: the line opens ready to type (like Ctrl+Alt+K) and stays until sent or Esc.
+  Click the line: it takes the keyboard. Hovering the orb still only peeks.
+- Esc closes the line and clears what was typed.
