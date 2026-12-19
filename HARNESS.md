@@ -364,3 +364,14 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   words make a different piece each time. Near full moon it's a touch busier, near new moon a
   touch darker. Key, tempo and style still come from the words.
 - `LOOKOUT_OSC_DEBUG=1` logs every message sent to Live and any error reply (stderr).
+- "Make a song" (and "turn it into a song", "/song", "/arrange") lands on the **Arrangement
+  timeline** by default: the sections are written as scenes (kept for jamming), then laid end to
+  end on the Lookout tracks' timeline, Live switches to Arrangement View and plays from bar 1.
+  Say "…in session view" (or `/song session`) for the scene-by-scene version.
+- **Automation** (`src/automation.rs`, AbletonOSC `/live/clip/automate`): each track's knobs get
+  a role by name (bright: cutoff/tone, space: reverb/delay/dry-wet, grit: drive/saturation,
+  motion: LFO/chorus depth), and each role a curve per section, written inside the clip so it
+  travels onto the timeline. Intro opens up, outro closes down, the breakdown sits dark and
+  rises into the drop, the chorus is brighter and grittier, lead/chords throw echoes at phrase
+  ends, loops just breathe. Curves move around the preset's own setting; resonance, volume,
+  pitch and macros are left alone. Needs the updated AbletonOSC patch.

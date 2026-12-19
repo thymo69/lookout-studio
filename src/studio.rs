@@ -11,11 +11,10 @@ pub enum Intent {
     Sketch(String),
     /// change the last one: "darker", "swap the piano for a pad"
     Change(String),
-    /// lay the last one out as a whole song
-    Arrange,
-    /// lay the song out on the Arrangement timeline instead
-    Timeline,
-    /// make a whole song from scratch, laid out as Session View scenes
+    /// lay the last one out as a whole song: on the Arrangement timeline, or as Session View
+    /// scenes when asked for ("…in session view")
+    Arrange { session: bool },
+    /// make a whole song from scratch (on the timeline unless the words say session)
     Song(String),
     /// play the Session View song through again
     PlaySong,
@@ -73,8 +72,8 @@ pub fn route(q: &str, has_session: bool) -> Intent {
             "sketch" | "produce" | "beat" => Intent::Sketch(orig_rest),
             "change" => Intent::Change(orig_rest),
             "make" if rest.starts_with("it") => Intent::Change(format!("make {orig_rest}")),
-            "arrange" | "timeline" => Intent::Timeline,
-            "song" if rest.is_empty() && has_session => Intent::Arrange,
+            "arrange" | "timeline" => Intent::Arrange { session: false },
+            "song" if (rest.is_empty() || rest == "session") && has_session => Intent::Arrange { session: rest == "session" },
             "song" => Intent::Song(orig_rest.to_string()),
             "check" => Intent::Check { fix: !(rest.contains("only") || rest.contains("report")), parts: !rest.contains("quick") },
             "recreate" => {
@@ -130,10 +129,10 @@ pub fn route(q: &str, has_session: bool) -> Intent {
         return Intent::Check { fix: true, parts: true };
     }
     if has_session && has(&["timeline", "arrangement view", "arrangement", "arranger"]) && has(&["song", "lay", "put", "arrange", "move", "it"]) {
-        return Intent::Timeline;
+        return Intent::Arrange { session: false };
     }
     if has_session && has(&["into a song", "into a full song", "arrange", "lay it out", "song structure", "make it a song"]) {
-        return Intent::Arrange;
+        return Intent::Arrange { session: has(&["session"]) };
     }
     if has_session && has(&["play the song", "play the whole song", "play it through", "play the full song", "play my song"]) {
         return Intent::PlaySong;
@@ -183,18 +182,10 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
                 format!("{}\n{r}", did.join(", "))
             })
         }
-        Intent::Arrange => {
+        Intent::Arrange { session } => {
             let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
-            say("making it a song: each section as its own scene in Session View, in order".into());
-            producer::session_song(&mut sess, true).map(|r| {
-                sess.save();
-                r
-            })
-        }
-        Intent::Timeline => {
-            let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
-            say("laying the song out on the Arrangement timeline".into());
-            producer::arrange(&mut sess, true).map(|r| {
+            say(if session { "making it a song: each section as its own scene in Session View, in order" } else { "making it a song, laid out on the Arrangement timeline" }.into());
+            producer::session_song(&mut sess, true, !session).map(|r| {
                 sess.save();
                 r
             })
@@ -208,7 +199,8 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             if let Ok(d) = crate::osc::Daw::connect() {
                 sess.slot = d.query("/live/song/get/num_scenes", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0).max(0) as usize;
             }
-            producer::session_song(&mut sess, true).map(|r| {
+            let timeline = !req.to_lowercase().contains("session");
+            producer::session_song(&mut sess, true, timeline).map(|r| {
                 sess.save();
                 r
             })
@@ -278,10 +270,11 @@ mod tests {
         assert!(matches!(r("remake C:\\music\\a.mp3 as jungle"), Intent::Recreate(Source::File(_), Some(Style::Jungle), None)));
         assert_eq!(r("check the mix"), Intent::Check { fix: false, parts: true });
         assert_eq!(r("fix the mix"), Intent::Check { fix: true, parts: true });
-        assert_eq!(r("turn it into a song"), Intent::Arrange);
+        assert_eq!(r("turn it into a song"), Intent::Arrange { session: false });
+        assert_eq!(r("turn it into a song in session view"), Intent::Arrange { session: true });
         assert!(matches!(r("make a song"), Intent::Song(_)));
-        assert_eq!(r("put it on the timeline"), Intent::Timeline);
-        assert_eq!(r("/arrange"), Intent::Timeline);
+        assert_eq!(r("put it on the timeline"), Intent::Arrange { session: false });
+        assert_eq!(r("/arrange"), Intent::Arrange { session: false });
         assert!(matches!(r("make a dark techno song at 132 bpm"), Intent::Song(_)));
         assert!(matches!(r("make a lofi beat"), Intent::Sketch(_)));
         assert_eq!(r("jam with me"), Intent::Jam("on".into()));

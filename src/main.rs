@@ -29,6 +29,7 @@ mod sky;
 mod studio;
 mod tray;
 mod bands;
+mod automation;
 mod model;
 mod overlay;
 mod uia;

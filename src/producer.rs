@@ -1743,6 +1743,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let section = sess.section();
     let mut report = vec![format!("{} {} {}, {:.0} BPM, {} bars, scene {}: {}", s.key_name(), s.style.name(), section, s.bpm, s.bars, slot + 1, sk.chords.join(" – "))];
     let mut silent = Vec::new();
+    let mut automated: Vec<String> = Vec::new();
     for p in &sk.parts {
         let name = format!("Lookout {}", p.name);
         if p.notes.is_empty() && !sess.rest.is_empty() {
@@ -1833,6 +1834,14 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
             }
         }
         write_clip(&d, track, slot, beats, &format!("{} {} {}", s.style.name(), section, p.name), &notes)?;
+        // the knobs move with the section (a loop on its own just breathes)
+        if !devs.is_empty() {
+            let kind = sess.ending.as_ref().map(|e| e.0.as_str()).unwrap_or("loop");
+            let moved = crate::automation::automate(&d, track, slot, p.name, kind, beats, s.seed);
+            if !moved.is_empty() {
+                automated.push(format!("{}: {}", p.name, moved.join(", ")));
+            }
+        }
         // mix: the style's balance plus what was asked for
         let base = base_mix(s.style, p.name);
         let adj = sess.mix.get(p.name).copied().unwrap_or([0.0; 3]);
@@ -1869,6 +1878,9 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     if play {
         d.send("/live/scene/fire", &[Arg::Int(slot as i32)])?;
         report.push(format!("  playing scene {}", slot + 1));
+    }
+    if !automated.is_empty() {
+        report.push(format!("  moving: {}", automated.join("; ")));
     }
     if !silent.is_empty() {
         report.push(format!("  needs an instrument to be heard: {} (drums want a Drum Rack kit; the rest any synth)", silent.join(", ")));
@@ -2119,7 +2131,7 @@ pub fn pick_run(free: &[usize], need: usize) -> Vec<usize> {
 /// `song_form` (intro, verse, chorus/drop, breakdown, chorus/drop, outro), named "1 intro · 8
 /// bars" and so on, below whatever is already there. Parts that sit a section out get no clip.
 /// Live's API has no follow actions, so Lookout plays it through itself (`play_song`).
-pub fn session_song(sess: &mut Session, play: bool) -> anyhow::Result<String> {
+pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::Result<String> {
     let form = song_form(&sess.spec);
     let bars = sess.spec.bars;
     let slots = song_slots(sess, form.len())?;
@@ -2151,20 +2163,57 @@ pub fn session_song(sess: &mut Session, play: bool) -> anyhow::Result<String> {
             }
         }
         // build() opens its own connection to Live (one reply port), so ours waits
-        build(&tmp, false, true)?;
+        let built = build(&tmp, false, true)?;
+        let knobs = built.lines().find_map(|l| l.trim().strip_prefix("moving: ")).map(|m| m.split("; ").map(|x| x.split(':').next().unwrap_or("")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         let d = Daw::connect()?;
         let _ = d.query("/live/scene/set/name", &[Arg::Int(slot as i32), Arg::Str(format!("{} {kind} · {len} bars", i + 1))]);
         sess.sections.retain(|x| x.0 != slot);
         sess.sections.push((slot, kind.to_string()));
         order.push((slot, len as f32 * 4.0));
         let chords: Vec<String> = sketch(&tmp.spec).chords.into_iter().take(4).collect();
-        lines.push(format!("  scene {}: {kind}, {len} bars, {}{}", slot + 1, chords.join(" "), if out.is_empty() { String::new() } else { format!(" (no {})", out.join(", ")) }));
+        lines.push(format!("  scene {}: {kind}, {len} bars, {}{}", slot + 1, chords.join(" "), if out.is_empty() { String::new() } else { format!(" (no {})", out.join(", ")) }) + &if knobs.is_empty() { String::new() } else { format!(", knobs moving on {knobs}") });
     }
     sess.slot = slots[1]; // the verse: what "make it darker" and friends change next
     sess.song = order.clone();
     let total: f32 = order.iter().map(|x| x.1).sum();
     let secs = total * 60.0 / sess.spec.bpm;
     let d = Daw::connect()?;
+    if timeline {
+        // the same sections, end to end on the Arrangement timeline: you see the whole track
+        let names = strs(&d.query("/live/song/get/track_names", &[])?);
+        let tracks: Vec<usize> = names.iter().enumerate().filter(|(_, n)| n.starts_with("Lookout ") && *n != "Lookout jam").map(|x| x.0).collect();
+        for t in &tracks {
+            let _ = d.query("/live/arrangement/clear", &[Arg::Int(*t as i32)]);
+        }
+        let mut at = 0.0f32;
+        let mut placed = 0;
+        for (slot, beats) in &order {
+            for t in &tracks {
+                let has = d.query("/live/clip_slot/get/has_clip", &[Arg::Int(*t as i32), Arg::Int(*slot as i32)]).ok().and_then(|v| v.get(2).and_then(|a| a.as_i32())) == Some(1);
+                if has && d.query("/live/arrangement/place", &[Arg::Int(*t as i32), Arg::Int(*slot as i32), Arg::Float(at)]).is_ok() {
+                    placed += 1;
+                }
+            }
+            at += beats;
+        }
+        let _ = d.send("/live/app/show", &[Arg::Str("Arranger".into())]);
+        let mut report = vec![format!(
+            "wrote the song on the Arrangement timeline: {} {}, {} bars, {}:{:02}, {placed} clips, each section its own chords (the scenes {}–{} hold the same sections, for jamming)",
+            sess.spec.key_name(),
+            sess.spec.style.name(),
+            (total / 4.0).round() as usize,
+            secs as u32 / 60,
+            secs as u32 % 60,
+            first + 1,
+            slots[slots.len() - 1] + 1
+        )];
+        report.extend(lines);
+        if play {
+            play_timeline_from_top(&d);
+            report.push("  playing from the top of the arrangement".into());
+        }
+        return Ok(report.join("\n"));
+    }
     let _ = d.send("/live/app/show", &[Arg::Str("Session".into())]);
     let mut report = vec![format!(
         "built the song in Session View: {} {}, {} scenes from scene {}, {} bars, {}:{:02}, each section its own chords",
@@ -2391,8 +2440,20 @@ pub fn arrange(sess: &mut Session, play: bool) -> anyhow::Result<String> {
     report.insert(0, format!("arranged {} {}: {} bars, {}:{:02} — {} ({} clips on the timeline)", sess.spec.key_name(), sess.spec.style.name(), bars, secs as u32 / 60, secs as u32 % 60, layout.join(" → "), placed));
     let _ = d.send("/live/app/show", &[Arg::Str("Arranger".into())]);
     if play {
-        // Live starts from wherever it last stopped, but jumps when the playhead is moved during
-        // playback: so start, then move to the top (and check it took)
+        play_timeline_from_top(&d);
+        report.push("  playing from the top of the arrangement".into());
+    }
+    let gone: Vec<String> = std::mem::take(&mut *removed().lock().unwrap());
+    if !gone.is_empty() {
+        report.push(format!("  removed empty tracks to stay within Live's track limit: {}", gone.join(", ")));
+    }
+    Ok(report.join("\n"))
+}
+
+/// Play the Arrangement from bar 1. Live starts from wherever it last stopped, but jumps when the
+/// playhead is moved during playback: so start, then move to the top (and check it took).
+fn play_timeline_from_top(d: &Daw) {
+    {
         let _ = d.send("/live/song/stop_all_clips", &[]);
         let _ = d.send("/live/song/set/back_to_arranger", &[Arg::Int(0)]);
         let _ = d.send("/live/song/set/loop", &[Arg::Int(0)]);
@@ -2406,13 +2467,7 @@ pub fn arrange(sess: &mut Session, play: bool) -> anyhow::Result<String> {
                 break;
             }
         }
-        report.push("  playing from the top of the arrangement".into());
     }
-    let gone: Vec<String> = std::mem::take(&mut *removed().lock().unwrap());
-    if !gone.is_empty() {
-        report.push(format!("  removed empty tracks to stay within Live's track limit: {}", gone.join(", ")));
-    }
-    Ok(report.join("\n"))
 }
 
 /// Set up a "Lookout jam" track that plays what the jam sends: input from the loopback port

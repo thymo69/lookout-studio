@@ -1,8 +1,8 @@
 diff --git a/abletonosc/view.py b/abletonosc/view.py
-index 76aefec..380dba8 100644
+index 76aefec..65118aa 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -48,3 +48,272 @@ class ViewHandler(AbletonOSCHandler):
+@@ -48,3 +48,304 @@ class ViewHandler(AbletonOSCHandler):
          self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
          self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
          self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
@@ -271,6 +271,38 @@ index 76aefec..380dba8 100644
 +            return tuple(out)
 +
 +        self.osc_server.add_handler("/live/arrangement/clips", _safe(arrangement_clips))
++        # /live/clip/automate (track, slot, device, parameter, t0, v0, t1, v1, ...) -> (track, slot, steps)
++        # Writes the parameter's automation inside the clip (it travels with the clip, also onto
++        # the arrangement): each value (0..1 of the parameter's range) holds from its time to the
++        # next. Device -1 is the track's mixer (parameter 0 volume, 1 pan). An empty list clears it.
++        def clip_automate(params: Optional[Tuple] = ()):
++            track = self.song.tracks[int(params[0])]
++            clip = track.clip_slots[int(params[1])].clip
++            dev = int(params[2])
++            if dev < 0:
++                mixer = track.mixer_device
++                param = [mixer.volume, mixer.panning][int(params[3])]
++            else:
++                param = track.devices[dev].parameters[int(params[3])]
++            clip.clear_envelope(param)
++            pts = [(float(params[i]), float(params[i + 1])) for i in range(4, len(params) - 1, 2)]
++            if not pts:
++                return (int(params[0]), int(params[1]), 0)
++            env = clip.automation_envelope(param)
++            if env is None:
++                env = clip.create_automation_envelope(param)
++            lo, hi = float(param.min), float(param.max)
++            end = float(clip.length)
++            n = 0
++            for k, (t, v) in enumerate(pts):
++                nxt = pts[k + 1][0] if k + 1 < len(pts) else end
++                if nxt <= t:
++                    continue
++                env.insert_step(t, nxt - t, lo + max(0.0, min(1.0, v)) * (hi - lo))
++                n += 1
++            return (int(params[0]), int(params[1]), n)
++
++        self.osc_server.add_handler("/live/clip/automate", _safe(clip_automate))
 +        self.osc_server.add_handler("/live/arrangement/clear", _safe(arrangement_clear))
 +        self.osc_server.add_handler("/live/simpler/slice", _safe(simpler_slice))
 +        self.osc_server.add_handler("/live/browser/list", _safe(browser_list))
