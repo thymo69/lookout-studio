@@ -2,6 +2,7 @@
 //! reach the producer, the recreation, the mix check and the jam; slash commands stay as
 //! shortcuts; only what none of these understand goes to the chat model.
 
+use crate::memory;
 use crate::producer::{self, Session, Style};
 use crate::recreate::{self, Source};
 
@@ -29,6 +30,10 @@ pub enum Intent {
     Jam(String),
     /// stop Live and anything Lookout is doing
     Stop,
+    /// memory: remember this, forget that, what do you remember (about …)
+    Remember(String),
+    Forget(String),
+    Recall(String),
     /// show the note for a while
     Tuner,
     Help,
@@ -46,6 +51,7 @@ pub enum Intent {
 pub const HELP: &str = "say it in plain words:\n\
   make a lofi hiphop beat · produce a dark techno track at 130 bpm\n\
   make it darker · swap the piano for a pad · more reverb on the chords\n\
+  remember I like late snares · what have you learned · forget the cowbell\n\
   make a song (whole song as Session View scenes) · turn it into a song · play the song\n\
   put it on the timeline · check the mix · fix the mix\n\
   listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
@@ -91,6 +97,9 @@ pub fn route(q: &str, has_session: bool) -> Intent {
             "listen" | "loop" => Intent::FromLoop(rest.to_string()),
             "jam" => Intent::Jam(rest.to_string()),
             "stop" => Intent::Stop,
+            "remember" => Intent::Remember(orig_rest),
+            "forget" => Intent::Forget(orig_rest),
+            "memory" | "recall" | "learned" => Intent::Recall(orig_rest),
             "tuner" => Intent::Tuner,
             "help" | "?" => Intent::Help,
             "do" => Intent::Do(orig_rest),
@@ -106,6 +115,21 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     }
     if l == "help" || has(&["what can you do", "what can i say", "how do i use"]) {
         return Intent::Help;
+    }
+    // memory
+    if has(&["what do you remember", "what have you learned", "what have you learnt", "what did you learn", "what do you know about me"]) {
+        let about = ["about ", "regarding "].iter().find_map(|w| l.split_once(w).map(|x| x.1.trim().trim_end_matches('?').to_string())).unwrap_or_default();
+        return Intent::Recall(about);
+    }
+    for p in ["remember that ", "remember: ", "remember "] {
+        if let Some(rest) = l.strip_prefix(p) {
+            return Intent::Remember(q[q.len() - rest.len()..].trim().to_string());
+        }
+    }
+    for p in ["forget about ", "forget that ", "forget "] {
+        if let Some(rest) = l.strip_prefix(p) {
+            return Intent::Forget(rest.trim().to_string());
+        }
     }
     if crate::overlay::is_tuner_ask(&l) {
         return Intent::Tuner;
@@ -157,14 +181,27 @@ pub fn route(q: &str, has_session: bool) -> Intent {
 
 /// Do a studio intent, telling `say` how it goes; returns the last word. Blocking: run it on
 /// its own thread. Intents that belong to the overlay (chat, screen, voice, tuner) return None.
+/// " · from what I've learned: a shade darker, Grand Piano on the chords" (or nothing).
+fn learned_note(leaned: &[String]) -> String {
+    if leaned.is_empty() {
+        String::new()
+    } else {
+        format!(" · from what I've learned: {}", leaned.join(", "))
+    }
+}
+
 pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     let no_sketch = || "no sketch yet: ask for a beat first (\"make a lofi beat\")".to_string();
     let r = match i {
         Intent::Sketch(req) => {
             let mut spec = producer::parse_request(&req);
             let sky = producer::sky_spin(&mut spec, &crate::sky::now());
-            say(format!("sketching: {} ({sky})", if req.is_empty() { "lofi in A minor" } else { &req }));
-            let sess = Session::new(spec, 0);
+            let mut sounds = Default::default();
+            let leaned = memory::lean(&mut spec, &mut sounds, &req);
+            say(format!("sketching: {} ({sky}){}", if req.is_empty() { "lofi in A minor" } else { &req }, learned_note(&leaned)));
+            let mut sess = Session::new(spec, 0);
+            sess.sounds = sounds;
+            memory::note_made("beat", &sess.spec, &req);
             producer::build(&sess, true, true).map(|r| {
                 sess.save();
                 r
@@ -172,10 +209,13 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         }
         Intent::Change(req) => {
             let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
+            let before = sess.clone();
             let did = producer::revise(&mut sess, &req);
             if did.is_empty() {
                 return Some("try: darker, busier, swap the piano for a pad, louder drums, more reverb, make a chorus".into());
             }
+            // a lesson for next time (applied once you've done the same thing about twice)
+            memory::learn_change(&before, &sess, &req);
             say(format!("changing: {}", did.join(", ")));
             producer::build(&sess, true, true).map(|r| {
                 sess.save();
@@ -193,8 +233,12 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         Intent::Song(req) => {
             let mut spec = producer::parse_request(&req);
             let sky = producer::sky_spin(&mut spec, &crate::sky::now());
-            say(format!("writing a song: {} ({sky})", if req.is_empty() { "lofi in A minor" } else { &req }));
+            let mut sounds = Default::default();
+            let leaned = memory::lean(&mut spec, &mut sounds, &req);
+            say(format!("writing a song: {} ({sky}){}", if req.is_empty() { "lofi in A minor" } else { &req }, learned_note(&leaned)));
             let mut sess = Session::new(spec, 0);
+            sess.sounds = sounds;
+            memory::note_made("song", &sess.spec, &req);
             // the sections go below what's in the set already; the sketch itself is the verse
             if let Ok(d) = crate::osc::Daw::connect() {
                 sess.slot = d.query("/live/song/get/num_scenes", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0).max(0) as usize;
@@ -237,6 +281,30 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             })
         }
         Intent::Jam(a) => return Some(crate::jam::command(&a)),
+        Intent::Remember(what) => {
+            if what.trim().is_empty() {
+                return Some("remember what? e.g. \"remember I like my snares a little late\"".into());
+            }
+            Ok(match memory::add("note", &what, 8, None, serde_json::Value::Null) {
+                Ok(m) => format!("I'll remember: {} [{}]", m.text, m.id),
+                Err(e) => format!("couldn't write the memory file: {e}"),
+            })
+        }
+        Intent::Forget(what) => Ok(match memory::forget(&what) {
+            Ok(0) => format!("nothing in memory matches \"{what}\""),
+            Ok(n) => format!("forgot {n} memor{} about \"{what}\"", if n == 1 { "y" } else { "ies" }),
+            Err(e) => format!("couldn't change the memory file: {e}"),
+        }),
+        Intent::Recall(about) => Ok(if about.trim().is_empty() {
+            memory::summary()
+        } else {
+            let r = memory::recall(&about, 8);
+            if r.is_empty() {
+                format!("nothing remembered about \"{about}\"")
+            } else {
+                r.iter().map(|(s, m)| format!("  [{}] {} ({}, {:.2})", m.id, m.text, m.kind, s)).collect::<Vec<_>>().join("\n")
+            }
+        }),
         Intent::Stop => {
             crate::jam::set_on(false);
             producer::stop_song();
@@ -273,6 +341,11 @@ mod tests {
         assert_eq!(r("turn it into a song"), Intent::Arrange { session: false });
         assert_eq!(r("turn it into a song in session view"), Intent::Arrange { session: true });
         assert!(matches!(r("make a song"), Intent::Song(_)));
+        assert_eq!(r("remember that I like late snares"), Intent::Remember("I like late snares".into()));
+        assert_eq!(r("forget the cowbell"), Intent::Forget("the cowbell".into()));
+        assert_eq!(r("what do you remember about drums?"), Intent::Recall("drums".into()));
+        assert_eq!(r("what have you learned"), Intent::Recall(String::new()));
+        assert_eq!(r("/remember tape hiss"), Intent::Remember("tape hiss".into()));
         assert_eq!(r("put it on the timeline"), Intent::Arrange { session: false });
         assert_eq!(r("/arrange"), Intent::Arrange { session: false });
         assert!(matches!(r("make a dark techno song at 132 bpm"), Intent::Song(_)));

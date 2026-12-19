@@ -30,6 +30,7 @@ mod studio;
 mod tray;
 mod bands;
 mod automation;
+mod memory;
 mod model;
 mod overlay;
 mod uia;

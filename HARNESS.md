@@ -375,3 +375,18 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   rises into the drop, the chorus is brighter and grittier, lead/chords throw echoes at phrase
   ends, loops just breathe. Curves move around the preset's own setting; resonance, volume,
   pitch and macros are left alone. Needs the updated AbletonOSC patch.
+- **Memory** (`src/memory.rs`): Lookout learns from session to session in one plain file,
+  `~/.lookout-studio/memory.jsonl` (a JSON line per memory, readable and editable; override the
+  path with `LOOKOUT_MEMORY`). Kinds: `note` (said outright, or from an agent), `episode` (what
+  was made), `pref` (a lesson from a change you made). Recall ranks like Generative Agents:
+  BM25 relevance + recency (0.995/hour) + importance (1–10). No embeddings, no server, offline.
+  - Lessons: a change you make to a style about twice ("make it darker" on lofi, a sound swap)
+    is applied to the next sketch or song in that style and said ("from what I've learned: a
+    shade darker"). Words always win over habits; lessons fade with a 60-day half-life. With no
+    style named, the style you make most becomes the default (after about three).
+  - Say: "remember …", "forget …", "what have you learned", "what do you remember about …"
+    (`/remember`, `/forget`, `/memory`).
+  - MCP: `memory_recall` (empty query = summary; call it at session start), `memory_remember`,
+    `memory_forget`.
+  - Act mode gets the top 5 relevant memories in its prompt, only when the model endpoint is on
+    this PC. Tests use a temp file, never the real memory.
