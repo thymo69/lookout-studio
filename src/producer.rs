@@ -179,6 +179,9 @@ pub struct Spec {
     /// a crash on the first beat (a section starting)
     #[serde(default)]
     pub crash: bool,
+    /// this section's own progression (scale degrees, a chord a bar) instead of the style's
+    #[serde(default)]
+    pub prog: Option<[usize; 4]>,
 }
 
 impl Spec {
@@ -272,6 +275,7 @@ pub fn parse_request(text: &str) -> Spec {
         heard: None,
         breaks: (style == Style::Jungle || t.contains("break") || t.contains("chop")) && !t.contains("no break"),
         crash: false,
+        prog: None,
     }
 }
 
@@ -414,7 +418,7 @@ pub struct Sketch {
 /// Write the whole sketch: one chord per bar, the 4-chord progression looping over `bars`.
 pub fn sketch(spec: &Spec) -> Sketch {
     let mut rng = Rng(spec.seed | 1);
-    let prog = spec.style.progression(spec.minor);
+    let prog = spec.prog.unwrap_or_else(|| spec.style.progression(spec.minor));
     let swing = match spec.style {
         Style::Lofi => 0.09,
         Style::HipHop => 0.06,
@@ -932,6 +936,21 @@ pub fn write_clip(d: &Daw, track: usize, slot: usize, beats: f32, name: &str, no
     for _ in scenes..=slot {
         d.send("/live/song/create_scene", &[Arg::Int(-1)])?;
     }
+    // Live makes scenes in its own time: wait until the slot is really there before using it
+    // (using it too soon is Live's "Index out of range")
+    if scenes <= slot {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let n = d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0) as usize;
+            if n > slot {
+                break;
+            }
+            if std::time::Instant::now() > until {
+                anyhow::bail!("Live didn't make scene {} in time", slot + 1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     let has = d.query("/live/clip_slot/get/has_clip", &[t.clone(), s.clone()])?.get(2).and_then(|a| a.as_i32()).unwrap_or(0) != 0;
     if has {
         d.send("/live/clip_slot/delete_clip", &[t.clone(), s.clone()])?;
@@ -1073,6 +1092,12 @@ pub struct Session {
     /// the song laid out in Session View: (scene, beats it plays for), in order
     #[serde(default)]
     pub song: Vec<(usize, f32)>,
+    /// while building a song section: (this section, the next) to end it with a fill into the
+    /// next, and the parts that sit this section out (they get only the fill, if any)
+    #[serde(skip)]
+    pub ending: Option<(String, String)>,
+    #[serde(skip)]
+    pub rest: Vec<&'static str>,
 }
 
 pub const PUMP_OFF: i8 = -9;
@@ -1179,7 +1204,7 @@ pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32
 
 impl Session {
     pub fn new(spec: Spec, slot: usize) -> Session {
-        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new() }
+        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new() }
     }
     fn path() -> std::path::PathBuf {
         crate::control::info_path().with_file_name("producer.json")
@@ -1687,7 +1712,26 @@ pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
 /// a clip each in the section's scene, sounds and mix. With `instruments`, empty tracks get a
 /// style-matched factory sound.
 pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<String> {
-    let sk = sketch(&sess.spec);
+    let mut sk = sketch(&sess.spec);
+    // a song section: the resting parts drop out, and the last bar or two becomes a fill or a
+    // build into the next section
+    for p in sk.parts.iter_mut() {
+        if sess.rest.contains(&p.name) {
+            p.notes.clear();
+        }
+    }
+    if let Some((kind, next)) = &sess.ending {
+        let beats = sk.spec.bars as f32 * 4.0;
+        let (fb, fparts) = transition(&sk.spec, kind, next);
+        let from = beats - fb as f32 * 4.0;
+        for f in fparts {
+            if let Some(p) = sk.parts.iter_mut().find(|p| p.name == f.name) {
+                p.notes.retain(|n| n.start < from);
+                p.notes.extend(f.notes.iter().map(|n| Note { start: n.start + from, ..*n }));
+            }
+        }
+    }
+    let sk = sk;
     let slot = sess.slot;
     let d = Daw::connect()?;
     d.query("/live/application/get/version", &[])?;
@@ -1701,6 +1745,13 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let mut silent = Vec::new();
     for p in &sk.parts {
         let name = format!("Lookout {}", p.name);
+        if p.notes.is_empty() && !sess.rest.is_empty() {
+            // sits this section out: no clip (and none left over from before)
+            if let Ok(Some(t)) = find_track(&d, &name) {
+                delete_clip(&d, t, slot);
+            }
+            continue;
+        }
         let (track, new) = ensure_track(&d, &name)?;
         let mut devs = devices(&d, track);
         if let Some(want) = sess.sounds.get(p.name) {
@@ -1924,6 +1975,21 @@ pub fn song_form(spec: &Spec) -> Vec<(&'static str, usize)> {
 /// How a section differs from the verse (the sketch as it is), and which parts sit it out.
 pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) {
     let mut s = spec.clone();
+    // each section its own chords, so the song goes somewhere: the chorus lifts (VI VII i i in
+    // minor, IV V I I in major), the breakdown wanders (iv VI iv V / vi IV vi V), the outro comes
+    // home on the last bar. A sketch built from what you played keeps your chords.
+    let verse = spec.prog.unwrap_or_else(|| spec.style.progression(spec.minor));
+    if spec.heard.is_none() {
+        s.prog = Some(match kind {
+            "chorus" | "drop" => {
+                let lift = if spec.minor { [5, 6, 0, 0] } else { [3, 4, 0, 0] };
+                if lift == verse { if spec.minor { [5, 2, 6, 0] } else { [3, 0, 4, 5] } } else { lift }
+            }
+            "breakdown" => if spec.minor { [3, 5, 3, 4] } else { [5, 3, 5, 4] },
+            "outro" => [verse[0], verse[1], verse[2], 0],
+            _ => verse,
+        });
+    }
     s.crash = kind != "intro" && kind != "breakdown";
     let out: &'static [&'static str] = match kind {
         "intro" => {
@@ -1940,7 +2006,9 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
         "breakdown" => {
             s.energy = -2;
             s.lead = true;
-            s.shift = (s.shift + 2) % 4;
+            if spec.heard.is_some() {
+                s.shift = (s.shift + 2) % 4;
+            }
             &["drums", "break", "bass"]
         }
         "outro" => {
@@ -1956,6 +2024,97 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
     (s, out)
 }
 
+/// The sky as a noise source: every body's position right now (to a millionth of a degree: the
+/// Moon alone moves that far in under a tenth of a second) is folded into the seed, so the same
+/// words make a new piece each time, and the Moon's phase leans the mood: near full it's a touch
+/// busier, near new a touch darker. Returns what the sky said, for the report.
+pub fn sky_spin(spec: &mut Spec, sky: &crate::sky::Sky) -> String {
+    let mut h = spec.seed ^ 0x9e37_79b9_7f4a_7c15;
+    for b in &sky.bodies {
+        let micro = (b.lon * 1e6).round() as i64 as u64 ^ ((b.lat * 1e6).round() as i64 as u64).rotate_left(17);
+        h = (h ^ micro).wrapping_mul(0x0100_0000_01b3).rotate_left(23);
+    }
+    h ^= (sky.moon_lit * 1e9) as u64;
+    spec.seed = h.wrapping_mul(0x2545_f491_4f6c_dd1d);
+    let lit = sky.moon_lit;
+    let mood = if lit > 0.85 {
+        spec.energy = (spec.energy + 1).min(2);
+        ", full moon: a little busier"
+    } else if lit < 0.15 {
+        spec.dark = (spec.dark + 1).min(2);
+        ", new moon: a little darker"
+    } else {
+        ""
+    };
+    let moon = sky.bodies.iter().find(|b| b.name == "moon").map(|b| b.lon).unwrap_or(0.0);
+    const SIGNS: [&str; 12] = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"];
+    format!(
+        "sky seed: Moon {:.0}% {} in {}{mood}",
+        lit * 100.0,
+        if sky.moon_waxing { "waxing" } else { "waning" },
+        SIGNS[((moon.rem_euclid(360.0)) / 30.0) as usize % 12]
+    )
+}
+
+/// Is this scene name one of Lookout's song sections ("3 drop · 16 bars")?
+pub fn is_song_scene(name: &str) -> bool {
+    let mut w = name.split_whitespace();
+    w.next().is_some_and(|n| n.parse::<usize>().is_ok()) && name.contains(" · ") && name.ends_with(" bars")
+}
+
+/// Where a song of `need` sections can go. Live Lite holds 16 scenes, so a song can't always go
+/// below everything: empty scenes and Lookout's own (an earlier song, the sketch's sections) are
+/// used again, new scenes are made while Live allows, and your own scenes are never touched.
+/// Prefers a block of scenes in a row, top to bottom.
+pub fn song_slots(sess: &Session, need: usize) -> anyhow::Result<Vec<usize>> {
+    let d = Daw::connect()?;
+    let n = d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0).max(0) as usize;
+    let mut free = Vec::new();
+    for i in 0..n {
+        let empty = d.query("/live/scene/get/is_empty", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_i32())).unwrap_or(0) != 0;
+        let name = d.query("/live/scene/get/name", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_str().map(|x| x.to_string()))).unwrap_or_default();
+        let ours = is_song_scene(&name) || sess.sections.iter().any(|x| x.0 == i);
+        if empty || ours {
+            free.push(i);
+        }
+    }
+    // room at the bottom, while Live allows more scenes
+    let mut total = n;
+    while free.len() < need {
+        let _ = d.send("/live/song/create_scene", &[Arg::Int(-1)]);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        let mut made = false;
+        while std::time::Instant::now() < until {
+            let m = d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0).max(0) as usize;
+            if m > total {
+                made = true;
+                total = m;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        if !made {
+            anyhow::bail!(
+                "no room for a {need}-section song: Live holds {total} scenes (Live Lite's limit is 16) and only {} are empty or Lookout's. Delete or empty a few scenes and ask again",
+                free.len()
+            );
+        }
+        free.push(total - 1);
+    }
+    Ok(pick_run(&free, need))
+}
+
+/// `need` of the free scenes: the first run of that many in a row if there is one, else the first
+/// ones in order.
+pub fn pick_run(free: &[usize], need: usize) -> Vec<usize> {
+    for w in free.windows(need) {
+        if w.windows(2).all(|p| p[1] == p[0] + 1) {
+            return w.to_vec();
+        }
+    }
+    free.iter().copied().take(need).collect()
+}
+
 /// Build the whole song in Session View: one scene per section, top to bottom in the order of
 /// `song_form` (intro, verse, chorus/drop, breakdown, chorus/drop, outro), named "1 intro · 8
 /// bars" and so on, below whatever is already there. Parts that sit a section out get no clip.
@@ -1963,41 +2122,52 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
 pub fn session_song(sess: &mut Session, play: bool) -> anyhow::Result<String> {
     let form = song_form(&sess.spec);
     let bars = sess.spec.bars;
-    let first = {
-        let d = Daw::connect()?;
-        d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0).max(0) as usize
-    };
+    let slots = song_slots(sess, form.len())?;
+    let first = slots[0];
     let mut order = Vec::new();
     let mut lines = Vec::new();
     for (i, (kind, blocks)) in form.iter().enumerate() {
-        let slot = first + i;
-        let (spec, out) = section_spec(&sess.spec, kind);
+        let slot = slots[i];
+        let (mut spec, out) = section_spec(&sess.spec, kind);
+        // the whole section written out once (not a short loop going round), ending in a fill
+        // or a build into the next section
+        let len = blocks * bars;
+        spec.bars = len;
         let mut tmp = sess.clone();
         tmp.spec = spec;
         tmp.slot = slot;
+        tmp.sections.retain(|x| x.0 != slot);
         tmp.sections.push((slot, kind.to_string()));
+        tmp.ending = form.get(i + 1).map(|n| (kind.to_string(), n.0.to_string()));
+        tmp.rest = if out.is_empty() { vec!["-"] } else { out.to_vec() };
+        {
+            // a reused scene: clear whatever Lookout left in it before
+            let d = Daw::connect()?;
+            let names = strs(&d.query("/live/song/get/track_names", &[])?);
+            for (t, n) in names.iter().enumerate() {
+                if n.starts_with("Lookout ") {
+                    delete_clip(&d, t, slot);
+                }
+            }
+        }
         // build() opens its own connection to Live (one reply port), so ours waits
         build(&tmp, false, true)?;
         let d = Daw::connect()?;
-        for part in out {
-            if let Ok(Some(t)) = find_track(&d, &format!("Lookout {part}")) {
-                delete_clip(&d, t, slot);
-            }
-        }
-        let len = blocks * bars;
         let _ = d.query("/live/scene/set/name", &[Arg::Int(slot as i32), Arg::Str(format!("{} {kind} · {len} bars", i + 1))]);
+        sess.sections.retain(|x| x.0 != slot);
         sess.sections.push((slot, kind.to_string()));
         order.push((slot, len as f32 * 4.0));
-        lines.push(format!("  scene {}: {kind}, {len} bars{}", slot + 1, if out.is_empty() { String::new() } else { format!(" (no {})", out.join(", ")) }));
+        let chords: Vec<String> = sketch(&tmp.spec).chords.into_iter().take(4).collect();
+        lines.push(format!("  scene {}: {kind}, {len} bars, {}{}", slot + 1, chords.join(" "), if out.is_empty() { String::new() } else { format!(" (no {})", out.join(", ")) }));
     }
-    sess.slot = first + 1; // the verse: what "make it darker" and friends change next
+    sess.slot = slots[1]; // the verse: what "make it darker" and friends change next
     sess.song = order.clone();
     let total: f32 = order.iter().map(|x| x.1).sum();
     let secs = total * 60.0 / sess.spec.bpm;
     let d = Daw::connect()?;
     let _ = d.send("/live/app/show", &[Arg::Str("Session".into())]);
     let mut report = vec![format!(
-        "built the song in Session View: {} {}, {} scenes from scene {}, {} bars, {}:{:02}",
+        "built the song in Session View: {} {}, {} scenes from scene {}, {} bars, {}:{:02}, each section its own chords",
         sess.spec.key_name(),
         sess.spec.style.name(),
         order.len(),
@@ -2316,6 +2486,7 @@ pub fn spec_from_heard(chords: &[String], bpm: f32, key: Option<&str>, style: Op
         heard: Some(chords.to_vec()),
         breaks: style == Style::Jungle,
         crash: false,
+        prog: None,
     }
 }
 
@@ -2358,7 +2529,7 @@ mod tests {
     #[test]
     fn every_part_stays_in_key_and_in_range() {
         for style in Style::ALL {
-            let spec = Spec { root: 2, minor: true, bpm: 90.0, style, bars: 8, seed: 3, lead: true, energy: 0, dark: 0, shift: 0, heard: None, breaks: false, crash: false };
+            let spec = Spec { root: 2, minor: true, bpm: 90.0, style, bars: 8, seed: 3, lead: true, energy: 0, dark: 0, shift: 0, heard: None, breaks: false, crash: false, prog: None };
             let sk = sketch(&spec);
             for p in &sk.parts {
                 for n in &p.notes {
@@ -2605,6 +2776,37 @@ mod tests {
         assert!(!wants_sketch("listen to this track and make a jam in ableton"));
         assert!(!wants_sketch("what note is this"));
         assert!(!wants_sketch("/sketch lofi"));
+    }
+
+    #[test]
+    fn the_sky_makes_each_take_different() {
+        let base = parse_request("make a lofi song in a minor");
+        let mut a = base.clone();
+        let mut b = base.clone();
+        let say = sky_spin(&mut a, &crate::sky::at(9_480.25));
+        sky_spin(&mut b, &crate::sky::at(9_480.25 + 1.0 / 86_400.0)); // one second later
+        assert_ne!(a.seed, b.seed, "a second later, a different piece");
+        assert_ne!(sketch(&a).parts[0].notes, sketch(&b).parts[0].notes);
+        // the same instant, the same piece (so a take can be made again)
+        let mut c = base.clone();
+        sky_spin(&mut c, &crate::sky::at(9_480.25));
+        assert_eq!(a.seed, c.seed);
+        assert!(say.starts_with("sky seed: Moon "), "{say}");
+        // key, tempo and style still come from the words
+        assert_eq!((a.root, a.minor, a.style), (base.root, base.minor, base.style));
+    }
+
+    #[test]
+    fn a_song_finds_room_and_each_section_has_its_own_chords() {
+        assert_eq!(pick_run(&[1, 3, 4, 5, 6, 7, 8, 12], 6), vec![3, 4, 5, 6, 7, 8]);
+        assert_eq!(pick_run(&[1, 3, 5, 7, 9, 11], 6), vec![1, 3, 5, 7, 9, 11]);
+        assert!(is_song_scene("3 drop · 16 bars") && !is_song_scene("Verse") && !is_song_scene("drop · 16 bars"));
+        let spec = parse_request("make a lofi song in a minor");
+        let chords = |kind: &str| sketch(&section_spec(&spec, kind).0).chords[..4].to_vec();
+        assert_ne!(chords("verse"), chords("chorus"), "the chorus has its own chords");
+        assert_ne!(chords("verse"), chords("breakdown"));
+        assert_eq!(chords("chorus")[0].trim_end_matches('7').trim_end_matches("maj"), "F", "VI first: {:?}", chords("chorus"));
+        assert!(chords("outro")[3].starts_with("Am"), "the outro comes home: {:?}", chords("outro"));
     }
 
     #[test]

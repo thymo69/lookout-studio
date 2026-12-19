@@ -141,13 +141,13 @@ impl Daw {
         // (a moment's wait if someone else is using it for a quick question, such as the song
         // conductor checking the time)
         let mut replies = None;
-        for i in 0..6 {
+        for i in 0..25 {
             match UdpSocket::bind(("127.0.0.1", REPLY_PORT)) {
                 Ok(s) => {
                     replies = Some(s);
                     break;
                 }
-                Err(_) if i < 5 => std::thread::sleep(Duration::from_millis(40)),
+                Err(_) if i < 24 => std::thread::sleep(Duration::from_millis(40)),
                 Err(_) => {}
             }
         }
@@ -158,6 +158,9 @@ impl Daw {
     }
 
     pub fn send(&self, addr: &str, args: &[Arg]) -> anyhow::Result<()> {
+        if std::env::var_os("LOOKOUT_OSC_DEBUG").is_some() {
+            eprintln!("osc> {addr} {args:?}");
+        }
         self.out.send(&encode(addr, args))?;
         Ok(())
     }
@@ -184,6 +187,9 @@ impl Daw {
                         return Ok(v);
                     }
                     if a == "/live/error" {
+                        if std::env::var_os("LOOKOUT_OSC_DEBUG").is_some() {
+                            eprintln!("osc< ERROR {v:?} (while waiting for {addr})");
+                        }
                         anyhow::bail!("Live: {}", v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
                     }
                 }

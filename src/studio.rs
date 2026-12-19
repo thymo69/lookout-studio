@@ -162,8 +162,10 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     let no_sketch = || "no sketch yet: ask for a beat first (\"make a lofi beat\")".to_string();
     let r = match i {
         Intent::Sketch(req) => {
-            say(format!("sketching: {}", if req.is_empty() { "lofi in A minor" } else { &req }));
-            let sess = Session::new(producer::parse_request(&req), 0);
+            let mut spec = producer::parse_request(&req);
+            let sky = producer::sky_spin(&mut spec, &crate::sky::now());
+            say(format!("sketching: {} ({sky})", if req.is_empty() { "lofi in A minor" } else { &req }));
+            let sess = Session::new(spec, 0);
             producer::build(&sess, true, true).map(|r| {
                 sess.save();
                 r
@@ -198,8 +200,10 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             })
         }
         Intent::Song(req) => {
-            say(format!("writing a song: {}", if req.is_empty() { "lofi in A minor" } else { &req }));
-            let mut sess = Session::new(producer::parse_request(&req), 0);
+            let mut spec = producer::parse_request(&req);
+            let sky = producer::sky_spin(&mut spec, &crate::sky::now());
+            say(format!("writing a song: {} ({sky})", if req.is_empty() { "lofi in A minor" } else { &req }));
+            let mut sess = Session::new(spec, 0);
             // the sections go below what's in the set already; the sketch itself is the verse
             if let Ok(d) = crate::osc::Daw::connect() {
                 sess.slot = d.query("/live/song/get/num_scenes", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0).max(0) as usize;

@@ -350,3 +350,17 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
   again; "stop" or stopping Live ends it.
 - The old timeline layout is still there: "put it on the timeline", `/arrange`, `/timeline`.
 - Checked in Live: 6 scenes built; the drums track went intro → verse at beat ~32 as planned.
+- Live 12 Lite holds 16 scenes and ignores requests for more (no error). A song goes into empty
+  scenes or Lookout's own (earlier songs, named "3 drop · 16 bars", and the sketch's sections),
+  preferring a run in a row; new scenes only while Live allows. If there's no room it says how
+  many scenes are free. Your own scenes are never touched. New scenes are waited for before
+  use: using one too soon was Live's "Index out of range".
+- Each section is composed, not a loop variation: its own progression (chorus VI VII i i in
+  minor / IV V I I in major, breakdown iv VI iv V / vi IV vi V, outro ending on the home chord),
+  written out at full length, ending in a fill or build into the next section. Parts that sit a
+  section out get only the fill (the breakdown gets its drum build into the drop).
+- The sky is the noise source (`producer::sky_spin`): every body's position to a millionth of a
+  degree, plus the Moon's phase, folds into the seed of each new sketch or song, so the same
+  words make a different piece each time. Near full moon it's a touch busier, near new moon a
+  touch darker. Key, tempo and style still come from the words.
+- `LOOKOUT_OSC_DEBUG=1` logs every message sent to Live and any error reply (stderr).
