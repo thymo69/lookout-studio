@@ -260,7 +260,7 @@ pub fn lean(spec: &mut crate::producer::Spec, sounds: &mut std::collections::BTr
 pub fn lean_with(mems: &[Memory], at: f64, spec: &mut crate::producer::Spec, sounds: &mut std::collections::BTreeMap<String, String>, words: &str) -> Vec<String> {
     use crate::producer::Style;
     let mut said = Vec::new();
-    if Style::parse(&words.to_lowercase()).is_none() {
+    if !crate::lingo::names_a_style(words, crate::producer::bpm_bars_in(words).0) {
         let mut count: HashMap<String, f32> = HashMap::new();
         for m in mems.iter().filter(|m| m.kind == "episode") {
             if let Some(s) = m.key.as_deref().and_then(|k| k.strip_prefix("made:")) {

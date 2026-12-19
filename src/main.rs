@@ -31,6 +31,7 @@ mod tray;
 mod bands;
 mod automation;
 mod brief;
+mod lingo;
 mod memory;
 mod model;
 mod overlay;

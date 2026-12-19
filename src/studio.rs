@@ -49,7 +49,7 @@ pub enum Intent {
 }
 
 pub const HELP: &str = "say it in plain words:\n\
-  make a lofi hiphop beat · produce a dark techno track at 130 bpm\n\
+  make a beat · a uk drill beat that slaps · produce a dark techno track at 130 bpm\n\
   make it darker · swap the piano for a pad · more reverb on the chords\n\
   remember I like late snares · what have you learned · forget the cowbell\n\
   make a song (whole song as Session View scenes) · turn it into a song · play the song\n\
@@ -204,17 +204,26 @@ fn learned_note(leaned: &[String]) -> String {
 }
 
 pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
-    let no_sketch = || "no sketch yet: ask for a beat first (\"make a lofi beat\")".to_string();
+    let no_sketch = || "no sketch yet: ask for a beat first (\"make a beat\")".to_string();
     let r = match i {
         Intent::Sketch(req) => {
-            let mut spec = producer::parse_request(&req);
+            let sky_now = crate::sky::now();
+            let spec = producer::parse_request(&req);
+            // nothing in the words names a style: the sky picks one (there's no default style)
+            let mut spec = if crate::lingo::names_a_style(&req, producer::bpm_bars_in(&req).0) {
+                spec
+            } else {
+                let mut probe = spec.clone();
+                producer::sky_spin(&mut probe, &sky_now);
+                producer::parse_as(&req, crate::lingo::pick(probe.seed), None)
+            };
             let brief = crate::brief::read(&req, &mut spec);
             spec.form.clear(); // a beat is one loop: the form only matters for a song
-            let sky = producer::sky_spin(&mut spec, &crate::sky::now());
+            let sky = producer::sky_spin(&mut spec, &sky_now);
             let mut sounds = Default::default();
             let leaned = memory::lean(&mut spec, &mut sounds, &req);
             sounds.extend(brief.sounds.clone());
-            say(format!("sketching: {} ({sky}){}", if req.is_empty() { "lofi in A minor" } else { &req }, learned_note(&leaned)));
+            say(format!("sketching: {} ({sky}){}", if req.is_empty() { "something new" } else { &req }, learned_note(&leaned)));
             let r = brief.report();
             if !r.is_empty() {
                 say(r);
@@ -251,14 +260,23 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             })
         }
         Intent::Song(req) => {
-            let mut spec = producer::parse_request(&req);
+            let sky_now = crate::sky::now();
+            let spec = producer::parse_request(&req);
+            // nothing in the words names a style: the sky picks one (there's no default style)
+            let mut spec = if crate::lingo::names_a_style(&req, producer::bpm_bars_in(&req).0) {
+                spec
+            } else {
+                let mut probe = spec.clone();
+                producer::sky_spin(&mut probe, &sky_now);
+                producer::parse_as(&req, crate::lingo::pick(probe.seed), None)
+            };
             let brief = crate::brief::read(&req, &mut spec);
-            let sky = producer::sky_spin(&mut spec, &crate::sky::now());
+            let sky = producer::sky_spin(&mut spec, &sky_now);
             let mut sounds = Default::default();
             let leaned = memory::lean(&mut spec, &mut sounds, &req);
             // the words win over habits
             sounds.extend(brief.sounds.clone());
-            say(format!("writing a song: {} ({sky}){}", if req.is_empty() { "lofi in A minor" } else { &req }, learned_note(&leaned)));
+            say(format!("writing a song: {} ({sky}){}", if req.is_empty() { "something new" } else { &req }, learned_note(&leaned)));
             let r = brief.report();
             if !r.is_empty() {
                 say(r);

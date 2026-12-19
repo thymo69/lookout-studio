@@ -7,7 +7,7 @@
 //! triumphant") and genres the producer has no style for. It says what it understood and, just
 //! as plainly, what it couldn't do.
 
-use crate::producer::{self, Section, Spec, Style};
+use crate::producer::{self, Section, Spec};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
@@ -217,38 +217,6 @@ pub fn chord_names(text: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Genres there's no style for yet: (word, the closest style, what it's called).
-const NEARBY: &[(&str, Style, &str)] = &[
-    ("rock", Style::Darkwave, "rock"),
-    ("punk", Style::Darkwave, "punk"),
-    ("grunge", Style::Darkwave, "grunge"),
-    ("metal", Style::Industrial, "metal"),
-    ("funk", Style::HipHop, "funk"),
-    ("soul", Style::HipHop, "soul"),
-    ("r&b", Style::HipHop, "R&B"),
-    ("rnb", Style::HipHop, "R&B"),
-    ("gospel", Style::Pop, "gospel"),
-    ("reggae", Style::HipHop, "reggae"),
-    ("dancehall", Style::HipHop, "dancehall"),
-    ("reggaeton", Style::HipHop, "reggaeton"),
-    ("afrobeat", Style::House, "afrobeats"),
-    ("latin", Style::House, "latin"),
-    ("classical", Style::Ambient, "classical"),
-    ("orchestral", Style::Ambient, "orchestral"),
-    ("soundtrack", Style::Ambient, "film score"),
-    ("score", Style::Ambient, "film score"),
-    ("country", Style::Pop, "country"),
-    ("folk", Style::Pop, "folk"),
-    ("acoustic", Style::Pop, "acoustic"),
-    ("indie", Style::Pop, "indie"),
-    ("edm", Style::House, "EDM"),
-    ("electro", Style::House, "electro"),
-    ("trance", Style::House, "trance"),
-    ("dubstep", Style::Trap, "dubstep"),
-    ("garage", Style::House, "garage"),
-    ("ballad", Style::Pop, "ballad"),
-];
-
 /// How an instrument wish is spelled and where it goes: (words, part or "melodic", browser
 /// category, browser name, a note when it's only the closest thing, prefers chords).
 struct Inst {
@@ -269,6 +237,13 @@ const fn i(words: &'static [&'static str], part: &'static str, cat: &'static str
 
 /// Longest phrases first, so "upright bass" isn't read as a bass and "grand piano" as a piano.
 const INSTRUMENTS: &[Inst] = &[
+    i(&["wobble bass", "wobbles", "wobble", "wubs", "wub"], "bass", "sounds", "Dub Wob Bass", "", false, false),
+    i(&["sliding 808s", "sliding 808", "808 slides", "808 glides", "talking 808"], "bass", "sounds", "Talking 808 Bass", "", false, false),
+    i(&["log drums", "log drum"], "bass", "sounds", "FM Knock Bass", "the log drum: FM Knock Bass", false, false),
+    i(&["supersaws", "supersaw"], "melodic", "sounds", "Superstring Lead", "", false, false),
+    i(&["pizzicato", "pizz strings", "pizz"], "melodic", "sounds", "Ac Strings Pizz Basic", "", false, false),
+    i(&["chord stabs", "stabs", "stab"], "melodic", "sounds", "Chord Key Stabs", "", true, false),
+    i(&["hoover", "hoovers", "rave stabs"], "melodic", "sounds", "Rave Signal", "", false, false),
     i(&["upright bass", "double bass", "acoustic bass", "jazz bass", "standup bass"], "bass", "sounds", "Upright Bass", "", false, false),
     i(&["slap bass", "slap bassline", "funky slap"], "bass", "sounds", "Electric Bass Raw", "no slap bass in Live Lite: Electric Bass Raw", false, false),
     i(&["funky bass", "funk bass", "electric bass"], "bass", "sounds", "Electric Bass Raw", "", false, false),
@@ -329,28 +304,26 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
         tail.first().is_some_and(|x| ["no", "without", "not"].contains(x)) || tail.get(1).is_some_and(|x| ["no", "without"].contains(x))
     };
     let key_given = key_in(&t);
-    let bpm_given = (spec.bpm - spec.style.default_bpm()).abs() > 0.01;
 
-    // ---- style: a genre there's no style for gets the closest one, said out loud
-    if Style::parse(&t).is_none() {
-        if let Some((_, st, name)) = NEARBY.iter().find(|(word, _, _)| has_word(word) || (word.contains('&') && has(word))) {
-            spec.style = *st;
-            b.unmet.push(format!("no {name} style yet: closest is {}", st.name()));
-        } else if w.len() > 6 {
-            b.heard.push(format!("no style named: {} (the default)", spec.style.name()));
-        }
-        if !bpm_given {
-            spec.bpm = spec.style.default_bpm();
-        }
+    // ---- style: named, a subgenre, the closest to a genre there's no style for, a cue, or
+    // (nothing in the words) the caller's pick
+    let (_, why, genre) = crate::lingo::choose(text, producer::bpm_bars_in(text).0);
+    if let crate::lingo::Why::Nearby(_) = why {
+        b.unmet.push(crate::lingo::describe(spec.style, &why, genre));
     }
-    b.heard.insert(0, format!("{} in {} at {:.0} BPM", spec.style.name(), spec.key_name(), spec.bpm));
+    b.heard.push(format!(
+        "{} in {} at {:.0} BPM",
+        if matches!(why, crate::lingo::Why::Nearby(_) | crate::lingo::Why::Named) { spec.style.name().to_string() } else { crate::lingo::describe(spec.style, &why, genre) },
+        spec.key_name(),
+        spec.bpm
+    ));
 
     // ---- mood
     let mut moods = Vec::new();
-    const SAD: &[&str] = &["melancholic", "melancholy", "sad", "moody", "somber", "sombre", "haunting", "gloomy", "bittersweet", "mournful", "wistful", "lonely", "brooding"];
-    const BRIGHT: &[&str] = &["hopeful", "uplifting", "happy", "joyful", "joyous", "bright", "sunny", "cheerful", "triumphant", "euphoric", "optimistic", "celebratory"];
-    const BUSY: &[&str] = &["energetic", "driving", "epic", "triumphant", "intense", "hype", "euphoric", "pumping", "powerful", "anthemic", "explosive"];
-    const CALM: &[&str] = &["chill", "calm", "soft", "gentle", "relaxed", "mellow", "dreamy", "laid-back", "peaceful", "tender", "intimate", "quiet", "delicate"];
+    const SAD: &[&str] = &["melancholic", "melancholy", "sad", "moody", "somber", "sombre", "haunting", "gloomy", "bittersweet", "mournful", "wistful", "lonely", "brooding", "grimy", "gritty", "murky", "eerie", "creepy", "spooky", "menacing", "dirty", "filthy", "nasty"];
+    const BRIGHT: &[&str] = &["hopeful", "uplifting", "happy", "joyful", "joyous", "bright", "sunny", "cheerful", "triumphant", "euphoric", "optimistic", "celebratory", "shiny", "glossy", "sparkly", "summery", "feel-good"];
+    const BUSY: &[&str] = &["energetic", "driving", "epic", "triumphant", "intense", "hype", "euphoric", "pumping", "powerful", "anthemic", "explosive", "slap", "slaps", "bang", "bangs", "banger", "knock", "knocks", "hard-hitting", "punchy", "heavy", "turnt", "rowdy", "bouncy", "groovy", "crispy", "snappy"];
+    const CALM: &[&str] = &["chill", "calm", "soft", "gentle", "relaxed", "mellow", "dreamy", "laid-back", "peaceful", "tender", "intimate", "quiet", "delicate", "smooth", "silky", "buttery", "vibey", "floaty", "airy", "spacey", "sleepy", "cozy", "lazy"];
     let any = |list: &[&'static str]| -> Option<&'static str> { list.iter().copied().find(|x| has_word(x)) };
     if let Some(m) = any(SAD) {
         spec.dark = (spec.dark + 1).min(2);
@@ -513,6 +486,19 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
         let ok = if inst.chords && !inst.either { put(&mut b, "chords", inst) } else { put(&mut b, "chords", inst) || put(&mut b, "lead", inst) };
         if !ok {
             b.unmet.push(format!("only two melodic parts (chords, lead): no room for {}", inst.words[0]));
+        }
+    }
+    // the subgenre's own sounds where the words didn't pick one
+    if let Some(gn) = genre {
+        let mut got = Vec::new();
+        for (part, sound) in gn.sounds {
+            if !b.sounds.contains_key(*part) {
+                b.sounds.insert(part.to_string(), sound.to_string());
+                got.push(format!("{} on the {part}", sound.split(':').nth(1).unwrap_or(sound)));
+            }
+        }
+        if !got.is_empty() {
+            b.heard.push(format!("{} sounds: {}", gn.names[0], got.join(", ")));
         }
     }
     if b.sounds.contains_key("lead") {
@@ -704,7 +690,7 @@ pub const SONG_NOUNS: &[&str] = &["song", "piece", "anthem", "composition", "bal
 pub fn is_song_brief(text: &str) -> bool {
     let t = text.to_lowercase();
     let n = t.split_whitespace().count();
-    let named = Style::parse(&t).is_some() || key_in(&t).is_some() || t.contains(" bpm");
+    let named = crate::lingo::names_a_style(&t, None) || key_in(&t).is_some() || t.contains(" bpm");
     n >= 12 && named && (SONG_NOUNS.iter().any(|x| t.contains(x)) && section_count(&t) >= 1 || section_count(&t) >= 3 || target_secs(&t).is_some())
 }
 
@@ -725,7 +711,7 @@ pub fn key_in(t: &str) -> Option<(u8, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::producer::parse_request;
+    use crate::producer::{parse_request, Style};
 
     fn brief(text: &str) -> (Spec, Brief) {
         let mut spec = parse_request(text);
@@ -824,10 +810,22 @@ mod tests {
         assert!(s.minor && s.dark > 0);
         let (s, _) = brief("a happy uplifting song");
         assert!(!s.minor && s.dark < 0);
-        let (s, b) = brief("a reggae song");
-        assert_eq!(s.style, Style::HipHop);
-        assert!(b.report().contains("no reggae style yet"), "{}", b.report());
-        assert_eq!(s.bpm, Style::HipHop.default_bpm());
+        let (s, b) = brief("a rock song");
+        assert_eq!(s.style, Style::Darkwave);
+        assert!(b.report().contains("no rock style yet"), "{}", b.report());
+        assert_eq!(s.bpm, Style::Darkwave.default_bpm());
+        // a subgenre brings its tempo and sounds
+        let (s, b) = brief("a uk drill song with grimy slides");
+        assert_eq!((s.style, s.bpm), (Style::Trap, 142.0));
+        assert_eq!(b.sounds.get("bass").map(|x| x.as_str()), Some("sounds:Talking 808 Bass"));
+        assert!(b.report().contains("drill (on trap"), "{}", b.report());
+        // sound slang
+        let (_, b) = brief("dubstep with filthy wobbles and supersaws");
+        assert_eq!(b.sounds.get("bass").map(|x| x.as_str()), Some("sounds:Dub Wob Bass"));
+        assert_eq!(b.sounds.get("lead").map(|x| x.as_str()), Some("sounds:Superstring Lead"));
+        // slang leans it
+        let (s, _) = brief("make a song that slaps, punchy and grimy");
+        assert!(s.energy > 0 && s.dark > 0, "{s:?}");
         // an asked tempo stays
         let (s, _) = brief("a funk song at 112 bpm");
         assert_eq!(s.bpm, 112.0);

@@ -177,15 +177,6 @@ const LINE_H: f32 = 88.0;
 const NAVY: Color32 = Color32::from_rgb(238, 234, 248);
 const EMBER: Color32 = Color32::from_rgb(200, 176, 255);
 const LINE_TITLE: &str = "Lookout line";
-/// What the empty line suggests, one at a time: what Lookout can do, in the artist's words.
-const HINTS: [&str; 6] = [
-    "make a lofi hiphop beat",
-    "listen to this song and rebuild it",
-    "make it darker",
-    "turn it into a song",
-    "check the mix",
-    "jam with me",
-];
 
 /// Cut a window of ours to nothing: it still takes the keyboard, but never shows or catches clicks.
 fn empty_window(title: &str) -> bool {
@@ -1173,7 +1164,7 @@ impl Overlay {
 
     /// The input line as the overlay draws it: frosted mist in the background's own colour,
     /// thickest in the middle and gone at the edges, and the words centred on it, each letter in
-    /// the inverse of what is behind it. The hint cycles while nothing is typed.
+    /// the inverse of what is behind it. Empty, it shows only a still caret: no suggestions.
     fn draw_line(&self, p: &egui::Painter, t: f32) {
         let full = self.line_rect;
         let behind = crate::cozy::BEHIND.lock().unwrap().clone();
@@ -1209,7 +1200,8 @@ impl Overlay {
             Color32::from_rgb(c[0], c[1], c[2])
         };
         let font = FontId::proportional(20.0);
-        let (text, hint) = if self.input.is_empty() { (HINTS[((t / 4.0) as usize) % HINTS.len()].to_string(), true) } else { (self.input.clone(), false) };
+        let text = self.input.clone();
+        let hint = false;
         let plain = p.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
         let left = mid.x - plain.size().x / 2.0;
         let top = mid.y - plain.size().y / 2.0;
@@ -1222,13 +1214,10 @@ impl Overlay {
         }
         let g = p.layout_job(job);
         p.galley(Pos2::new(left, top), g, Color32::WHITE);
-        // a soft caret at the end of what's typed
-        if !hint || (t * 1.6).sin() > 0.0 {
-            let x = if hint { mid.x - plain.size().x / 2.0 - 8.0 } else { left + plain.size().x + 3.0 };
-            if !hint {
-                p.line_segment([Pos2::new(x, top + 3.0), Pos2::new(x, top + plain.size().y - 3.0)], Stroke::new(1.2, col_at(x)));
-            }
-        }
+        // a still caret at the end of what's typed (in the middle when nothing is): no blinking
+        let x = left + plain.size().x + 3.0;
+        let (y0, y1) = if text.is_empty() { (mid.y - 9.0, mid.y + 9.0) } else { (top + 3.0, top + plain.size().y - 3.0) };
+        p.line_segment([Pos2::new(x, y0), Pos2::new(x, y1)], Stroke::new(1.2, col_at(x)));
     }
 
     /// Hovering the orb brings the line up; it goes again 1.5 s after the pointer leaves both, as

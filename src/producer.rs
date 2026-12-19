@@ -272,9 +272,9 @@ pub fn wants_sketch(q: &str) -> bool {
         && !has(&["this song", "this track", "this tune", "listen", "recreate", "remake", "what's playing", "whats playing"])
 }
 
-pub fn parse_request(text: &str) -> Spec {
-    let t = text.to_lowercase();
-    let style = Style::parse(&t).unwrap_or(Style::Lofi);
+/// The tempo and length named in the words: "at 85 bpm", "128", "8 bars".
+pub fn bpm_bars_in(t: &str) -> (Option<f32>, Option<usize>) {
+    let t = t.to_lowercase();
     let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
     let mut bpm = None;
     let mut bars = None;
@@ -282,13 +282,31 @@ pub fn parse_request(text: &str) -> Spec {
         let num: String = w.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
         if let Ok(n) = num.parse::<f32>() {
             let next = words.get(i + 1).copied().unwrap_or("");
-            if w.ends_with("bpm") || next.starts_with("bpm") || (60.0..=200.0).contains(&n) && !next.starts_with("bar") {
+            if w.ends_with("bpm") || next.starts_with("bpm") || (60.0..=200.0).contains(&n) && !next.starts_with("bar") && !w.contains("808") && !w.contains("909") {
                 bpm = Some(n);
             } else if w.ends_with("bars") || next.starts_with("bar") {
                 bars = Some(n as usize);
             }
         }
     }
+    (bpm, bars)
+}
+
+/// Read a request into a spec. The style comes from the words (a style, a subgenre, a nearby
+/// genre, a cue or a tempo: `lingo::choose`); with nothing to go on, the words themselves seed
+/// one. There is no default style: callers with the sky to hand re-pick with `parse_as`.
+pub fn parse_request(text: &str) -> Spec {
+    let (bpm, _) = bpm_bars_in(text);
+    let (style, why, gn) = crate::lingo::choose(text, bpm);
+    let style = if why == crate::lingo::Why::Unnamed { crate::lingo::pick(text.to_lowercase().bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))) } else { style };
+    parse_as(text, style, gn)
+}
+
+/// `parse_request` with the style decided (and the subgenre it came from, for tempo and mood).
+pub fn parse_as(text: &str, style: Style, gn: Option<&crate::lingo::Genre>) -> Spec {
+    let t = text.to_lowercase();
+    let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
+    let (bpm, bars) = bpm_bars_in(&t);
     // a key: "in D minor", "key of F#", or a lone note name followed by major/minor
     let mut key = None;
     for (i, w) in words.iter().enumerate() {
@@ -301,27 +319,32 @@ pub fn parse_request(text: &str) -> Spec {
         }
     }
     // each style's usual home when no key is given
+    let key_named = key.is_some();
     let (root, minor) = key.unwrap_or(match style {
         Style::Industrial | Style::Darkwave => (4, true),
         Style::Jungle | Style::DarkTechno => (5, true),
         Style::WitchHouse => (1, true),
+        // major-leaning styles start in C, the rest in A minor
+        Style::Pop | Style::House | Style::Synthwave if gn.and_then(|g| g.minor) == Some(false) => (0, false),
         _ => (9, true),
     });
-    // the dark styles live in minor unless major is asked for by name
+    // a subgenre's own mode when no key is named; the dark styles live in minor unless major is
+    // asked for by name
+    let minor = if key_named { minor } else { gn.and_then(|g| g.minor).unwrap_or(minor) };
     let minor = minor || style.is_dark() && !t.contains("major");
     Spec {
         root,
         minor,
-        bpm: bpm.unwrap_or(style.default_bpm()).clamp(40.0, 220.0),
+        bpm: bpm.unwrap_or(gn.map(|g| g.bpm).unwrap_or(style.default_bpm())).clamp(40.0, 220.0),
         style,
         bars: bars.unwrap_or(8).clamp(1, 32),
         seed: t.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)),
         lead: t.contains("lead") || t.contains("melod") || t.contains("full"),
-        energy: 0,
-        dark: if style.is_dark() || t.contains("dark") || t.contains("sinister") || t.contains("evil") { 1 } else { 0 },
+        energy: gn.map(|g| g.energy).unwrap_or(0),
+        dark: ((if style.is_dark() || t.contains("dark") || t.contains("sinister") || t.contains("evil") { 1 } else { 0 }) + gn.map(|g| g.dark).unwrap_or(0)).clamp(-2, 2),
         shift: 0,
         heard: None,
-        breaks: (style == Style::Jungle || t.contains("breakbeat") || t.contains("breaks") || t.contains("chop") || t.contains("amen")) && !t.contains("no break"),
+        breaks: gn.is_some_and(|g| g.breaks) || (style == Style::Jungle || t.contains("breakbeat") || t.contains("breaks") || t.contains("chop") || t.contains("amen")) && !t.contains("no break"),
         crash: false,
         prog: None,
         form: Vec::new(),
@@ -1581,7 +1604,7 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
     // a new style: "industrial", "make it witch house", "turn it into jungle"
     let words = t.split_whitespace().count();
     if !swapped && (words <= 2 || has("make it ") || has("turn it into") || has(" style") || has("switch to")) {
-        if let Some(st) = Style::parse(&t).filter(|st| *st != spec.style) {
+        if let Some(st) = Style::parse(&t).or_else(|| crate::lingo::genre(&t).map(|g| g.base)).filter(|st| *st != spec.style) {
             spec.style = st;
             spec.bpm = st.default_bpm();
             spec.minor = spec.minor || st.is_dark();
@@ -1592,22 +1615,22 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
     }
 
     // mood
-    if ["darker", "moodier", "sadder", "more moody", "gloomier", "deeper"].iter().any(|w| has(w)) {
+    if ["darker", "moodier", "sadder", "more moody", "gloomier", "deeper", "grimier", "grittier", "dirtier", "filthier", "nastier", "murkier", "creepier", "spookier", "more menacing", "more evil"].iter().any(|w| has(w)) {
         spec.dark = (spec.dark + 1).min(2);
         did.push("darker".into());
     }
-    if ["brighter", "happier", "lighter", "more uplifting", "sunnier"].iter().any(|w| has(w)) {
+    if ["brighter", "happier", "lighter", "more uplifting", "sunnier", "shinier", "glossier", "more lush", "lusher", "dreamier", "more euphoric"].iter().any(|w| has(w)) {
         spec.dark = (spec.dark - 1).max(-2);
         did.push("brighter".into());
     }
     // energy
     let mix_words = ["louder", "quieter", "softer", "turn", "reverb", "wet", "dry", "pan", "level", "volume"];
     let is_mix = mix_words.iter().any(|w| has(w));
-    if ["busier", "busy", "more energy", "harder", "more drive", "more going on", "pick it up", "more hats", "faster hats", "more chops", "chop it up", "choppier", "more stutter"].iter().any(|w| has(w)) {
+    if ["busier", "busy", "more energy", "harder", "more drive", "more going on", "pick it up", "more hats", "faster hats", "more chops", "chop it up", "choppier", "more stutter", "slap", "bang", "knock", "punchier", "bouncier", "more bounce", "hit harder", "hits harder", "go harder", "more hype", "groovier", "crispier", "rowdier"].iter().any(|w| has(w)) {
         spec.energy = (spec.energy + 1).min(2);
         did.push("busier".into());
     }
-    if ["sparser", "simpler", "calmer", "chill", "less busy", "laid back", "laid-back", "emptier", "fewer", "stripped"].iter().any(|w| has(w)) && !is_mix {
+    if ["sparser", "simpler", "calmer", "chill", "less busy", "laid back", "laid-back", "emptier", "fewer", "stripped", "smoother", "silkier", "more chill", "vibier", "floatier", "airier", "mellower", "softer groove", "lazier"].iter().any(|w| has(w)) && !is_mix {
         spec.energy = (spec.energy - 1).max(-2);
         did.push("sparser".into());
     }
@@ -2693,7 +2716,8 @@ pub fn spec_from_heard(chords: &[String], bpm: f32, key: Option<&str>, style: Op
         chords.rotate_left(i);
     }
     let chords = &chords[..];
-    let style = style.unwrap_or(Style::Lofi);
+    // no style named: the tempo heard picks one
+    let style = style.unwrap_or_else(|| crate::lingo::choose("", Some(bpm)).0);
     let n = chords.len().max(1);
     let bars = bars.unwrap_or(if n >= 4 { n } else { 4 / n * n }).clamp(1, 32);
     Spec {
