@@ -443,9 +443,8 @@ pub fn run_loop(src: Source, style: Option<Style>, loop_bars: Option<usize>, say
     });
     let h = listen(&clip)?;
     let st = style.unwrap_or_else(|| guess_for(&h));
-    say(format!("{:.0} BPM, {}: building it in Ableton with {} sounds", h.bpm, h.key_name, st.name()));
     let h = seamless(&h, loop_bars);
-    say(format!("{:.0} BPM, {}: a {}-bar loop, building it in Ableton with {} sounds", h.bpm, h.key_name, h.bars, st.name()));
+    say(format!("{:.0} BPM, {}: {} {}-bar loop, building it in Ableton with {} sounds", h.bpm, h.key_name, if h.bars == 8 || h.bars == 11 || h.bars == 18 { "an" } else { "a" }, h.bars, st.name()));
     build(&h, st, true)
 }
 
@@ -456,27 +455,34 @@ pub fn best_loop(h: &Heard, bars: Option<usize>) -> (usize, usize, f32) {
     let total = h.bars.max(1);
     // each part's notes in a window as (part, pitch, sixteenth): drums by drum, the rest by pitch
     // class (an octave slip is still the same part of the tune)
-    let cells = |from: usize, len: usize| -> Vec<(usize, u8, i32)> {
+    let cells = |pi: usize, from: usize, len: usize| -> Vec<(u8, i32)> {
         let (a, b) = (from as f32 * 4.0, (from + len) as f32 * 4.0);
-        let mut v = Vec::new();
-        for (pi, (part, notes)) in h.parts.iter().enumerate() {
-            for n in notes.iter().filter(|n| n.start >= a - 0.12 && n.start < b - 0.12) {
-                let pitch = if *part == "drums" { n.pitch } else { n.pitch % 12 };
-                v.push((pi, pitch, ((n.start - a) * 4.0).round() as i32));
-            }
-        }
+        let (part, notes) = &h.parts[pi];
+        let mut v: Vec<(u8, i32)> = notes
+            .iter()
+            .filter(|n| n.start >= a - 0.12 && n.start < b - 0.12)
+            .map(|n| (if *part == "drums" { n.pitch } else { n.pitch % 12 }, ((n.start - a) * 4.0).round() as i32))
+            .collect();
         v.sort();
         v.dedup();
         v
     };
-    // how alike two windows are, forgiving a sixteenth either way (a listening error, a push)
+    // how alike two windows are, part by part, forgiving a sixteenth either way (a listening
+    // error, a push). The drums count half: a beat that repeats every bar makes any length look
+    // like a loop, so the bass, chords and tune have to agree.
     let alike = |x: usize, y: usize, len: usize| -> Option<f32> {
-        let (p, q) = (cells(x, len), cells(y, len));
-        if p.len() + q.len() < 4 {
-            return None;
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for pi in 0..h.parts.len() {
+            let (p, q) = (cells(pi, x, len), cells(pi, y, len));
+            if p.len() + q.len() < 2 {
+                continue;
+            }
+            let hit = |a: &Vec<(u8, i32)>, b: &Vec<(u8, i32)>| a.iter().filter(|c| (-1..=1).any(|d| b.binary_search(&(c.0, c.1 + d)).is_ok())).count();
+            let w = if h.parts[pi].0 == "drums" { 0.5 } else { 1.0 };
+            sum += w * (hit(&p, &q) + hit(&q, &p)) as f32 / (p.len() + q.len()) as f32;
+            weight += w;
         }
-        let hit = |a: &Vec<(usize, u8, i32)>, b: &Vec<(usize, u8, i32)>| a.iter().filter(|c| (-1..=1).any(|d| b.binary_search(&(c.0, c.1, c.2 + d)).is_ok())).count();
-        Some((hit(&p, &q) + hit(&q, &p)) as f32 / (p.len() + q.len()) as f32)
+        if weight > 0.0 { Some(sum / weight) } else { None }
     };
     // the first and last bars are usually cut off by when the recording started and stopped
     let (lo, hi) = if total >= 6 { (1, total - 1) } else { (0, total) };
@@ -501,6 +507,21 @@ pub fn best_loop(h: &Heard, bars: Option<usize>) -> (usize, usize, f32) {
                     }
                 }
                 k += len;
+            }
+            // too short a recording to hear it twice: compare what there is of the next turn
+            // (at least half of it), else what came before it
+            if n == 0 {
+                let after = hi.saturating_sub(from + len);
+                let before = from.saturating_sub(lo);
+                let m = after.max(before).min(len);
+                if m * 2 >= len {
+                    let other = if after >= before { from + len } else { from - m };
+                    let start = if after >= before { from } else { from + len - m };
+                    if let Some(a) = alike(start, other, m) {
+                        sum += a - 0.05; // a little less sure than a whole second turn
+                        n = 1;
+                    }
+                }
             }
             let s = if n > 0 { sum / n as f32 } else { 0.3 };
             // songs think in 4- and 8-bar phrases; a 1- or 2-bar loop has to be clearly right
@@ -1128,6 +1149,13 @@ mod tests {
         let off = (clip.sample_rate as f32 * 1.3) as usize;
         c.samples = s.repeat(3)[off..].to_vec();
         let h = listen_with(&c, None).unwrap();
+        // and a 30 s recording of it, as from the tray
+        let mut short = c.clone();
+        short.samples.truncate((clip.sample_rate as f32 * 30.0) as usize);
+        let hs = listen_with(&short, None).unwrap();
+        let ls = seamless(&hs, None);
+        println!("30 s: heard {} bars, loop {} ({} bars), chords {:?}", hs.bars, ls.name, ls.bars, ls.chords);
+        assert_eq!(ls.bars, 8, "30 s is enough to find the 8-bar phrase");
         let l = seamless(&h, None);
         println!("heard {} bars at {:.1} BPM, key {}; all chords {:?}", h.bars, h.bpm, h.key_name, h.chords);
         println!("loop: {} ({} bars), chords {:?}", l.name, l.bars, l.chords);

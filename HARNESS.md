@@ -307,7 +307,9 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
 - `recreate::seamless` cuts what was heard down to one loop. `best_loop` tries 1, 2, 4, 8 and 16
   bars at every start (skipping the cut-off first and last bars). It scores each by how closely
   the other turns of it match, with notes compared by drum or pitch class and forgiving a
-  sixteenth either way. 4- and 8-bar phrases are favoured. Among near-equal starts it takes one on
+  sixteenth either way, part by part with the drums counting half (a beat that repeats every bar
+  makes any length look like a loop). When the recording is too short to hear a loop twice it
+  compares at least half a second turn. 4- and 8-bar phrases are favoured. Among near-equal starts it takes one on
   the key's home chord, else the earliest.
 - At the seam: a hit played a hair early for the next downbeat wraps to beat 1; a pad or bass note
   still ringing at the start comes in held; nothing runs past the end.
