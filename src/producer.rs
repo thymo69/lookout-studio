@@ -47,11 +47,12 @@ pub enum Style {
     Darkwave,
     WitchHouse,
     DarkTechno,
+    Synthwave,
 }
 
 impl Style {
     // the dark styles come first so "witch house" isn't read as house, "dark techno" as techno
-    pub const ALL: [Style; 12] = [Style::Industrial, Style::Ebm, Style::Jungle, Style::Darkwave, Style::WitchHouse, Style::DarkTechno, Style::Lofi, Style::House, Style::HipHop, Style::Trap, Style::Pop, Style::Ambient];
+    pub const ALL: [Style; 13] = [Style::Industrial, Style::Ebm, Style::Jungle, Style::Darkwave, Style::WitchHouse, Style::DarkTechno, Style::Synthwave, Style::Lofi, Style::House, Style::HipHop, Style::Trap, Style::Pop, Style::Ambient];
     /// The darker, niche styles: lower register, minor modes, harder sounds by default.
     pub fn is_dark(self) -> bool {
         matches!(self, Style::Industrial | Style::Ebm | Style::Jungle | Style::Darkwave | Style::WitchHouse | Style::DarkTechno)
@@ -82,11 +83,13 @@ impl Style {
             Style::Darkwave => "darkwave",
             Style::WitchHouse => "witchhouse",
             Style::DarkTechno => "darktechno",
+            Style::Synthwave => "synthwave",
         }
     }
     pub fn parse(s: &str) -> Option<Style> {
         let s = s.to_lowercase().replace(['-', ' '], "");
         Style::ALL.into_iter().find(|x| s.contains(x.name())).or(match s.as_str() {
+            x if x.contains("retrowave") || x.contains("outrun") || x.contains("synthpop") || x.contains("80s") || x.contains("eighties") || x.contains("vaporwave") || x.contains("chillwave") => Some(Style::Synthwave),
             x if x.contains("dnb") || x.contains("drumandbass") || x.contains("drum&bass") || x.contains("breakbeat") || x.contains("amen") || x.contains("ragga") => Some(Style::Jungle),
             x if x.contains("aggrotech") || x.contains("futurepop") || x.contains("newbeat") || x.contains("electroindustrial") => Some(Style::Ebm),
             x if x.contains("noise") || x.contains("powernoise") || x.contains("rhythmic") => Some(Style::Industrial),
@@ -115,6 +118,7 @@ impl Style {
             Style::Darkwave => 118.0,
             Style::WitchHouse => 70.0,
             Style::DarkTechno => 132.0,
+            Style::Synthwave => 108.0,
         }
     }
     fn sevenths(self) -> bool {
@@ -148,6 +152,9 @@ impl Style {
             (Style::WitchHouse, _) => [0, 3, 4, 0],
             // i i bII i
             (Style::DarkTechno, _) => [0, 0, 1, 0],
+            // I vi IV V; minor: i VI III VII
+            (Style::Synthwave, false) => [0, 5, 3, 4],
+            (Style::Synthwave, true) => [0, 5, 2, 6],
         }
     }
 }
@@ -182,12 +189,53 @@ pub struct Spec {
     /// this section's own progression (scale degrees, a chord a bar) instead of the style's
     #[serde(default)]
     pub prog: Option<[usize; 4]>,
+    /// the song's own form when the words asked for one (sections, lengths, key change, fade);
+    /// empty = the style's usual form (`song_form`)
+    #[serde(default)]
+    pub form: Vec<Section>,
+    /// fade this clip out (velocities fall away over its length): an outro that "fades out"
+    #[serde(default)]
+    pub fade: bool,
+}
+
+/// One section of a song asked for in words: its kind ("intro", "verse", "prechorus", "chorus",
+/// "drop", "breakdown", "bridge", "solo", "outro"), length in bars, semitones up (a key change),
+/// whether it fades out, and the only parts that play in it (empty = the kind's usual parts).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Section {
+    pub kind: String,
+    pub bars: usize,
+    #[serde(default)]
+    pub lift: u8,
+    #[serde(default)]
+    pub fade: bool,
+    #[serde(default)]
+    pub only: Vec<String>,
 }
 
 impl Spec {
     pub fn key_name(&self) -> String {
-        format!("{} {}", NAMES[self.root as usize], if self.minor { "minor" } else { "major" })
+        format!("{} {}", spell(NAMES[self.root as usize], self.flat_key()), if self.minor { "minor" } else { "major" })
     }
+    /// Keys written with flats: F Bb Eb Ab Db Gb major, D G C F Bb Eb minor.
+    pub fn flat_key(&self) -> bool {
+        let major_root = if self.minor { (self.root + 3) % 12 } else { self.root };
+        [5, 10, 3, 8, 1, 6].contains(&major_root)
+    }
+}
+
+/// A note or chord name with sharps written as flats in a flat key ("A#m7" -> "Bbm7").
+pub fn spell(name: &str, flat: bool) -> String {
+    if !flat {
+        return name.to_string();
+    }
+    const F: [(&str, &str); 5] = [("C#", "Db"), ("D#", "Eb"), ("F#", "Gb"), ("G#", "Ab"), ("A#", "Bb")];
+    for (sh, fl) in F {
+        if let Some(rest) = name.strip_prefix(sh) {
+            return format!("{fl}{rest}");
+        }
+    }
+    name.to_string()
 }
 
 /// Parse a key like "D minor", "Dm", "F# major", "Bb", "c#m".
@@ -219,8 +267,8 @@ pub fn wants_sketch(q: &str) -> bool {
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
     !l.starts_with('/')
         && !l.starts_with("make it")
-        && has(&["make", "create", "build", "produce", "write", "give me", "sketch", "cook up", "start"])
-        && has(&["beat", "song", "track", "loop", "groove", "tune", "instrumental", "riddim"])
+        && has(&["make", "create", "build", "produce", "write", "give me", "sketch", "cook up", "start", "compose", "craft", "generate", "come up with", "put together"])
+        && has(&["beat", "song", "track", "loop", "groove", "tune", "instrumental", "riddim", "piece", "anthem", "composition", "ballad", "banger", "score", "soundtrack", "theme", "jingle"])
         && !has(&["this song", "this track", "this tune", "listen", "recreate", "remake", "what's playing", "whats playing"])
 }
 
@@ -273,9 +321,11 @@ pub fn parse_request(text: &str) -> Spec {
         dark: if style.is_dark() || t.contains("dark") || t.contains("sinister") || t.contains("evil") { 1 } else { 0 },
         shift: 0,
         heard: None,
-        breaks: (style == Style::Jungle || t.contains("break") || t.contains("chop")) && !t.contains("no break"),
+        breaks: (style == Style::Jungle || t.contains("breakbeat") || t.contains("breaks") || t.contains("chop") || t.contains("amen")) && !t.contains("no break"),
         crash: false,
         prog: None,
+        form: Vec::new(),
+        fade: false,
     }
 }
 
@@ -466,7 +516,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
             // EBM: one hard stab a bar, let the bass carry it
             Style::Ebm => &[(0.0, 0.35)],
             // jungle, darkwave, witch house: held pads
-            Style::Jungle | Style::Darkwave | Style::WitchHouse => &[(0.0, 3.95)],
+            Style::Jungle | Style::Darkwave | Style::WitchHouse | Style::Synthwave => &[(0.0, 3.95)],
             // dark techno: a dub stab on the and of one
             Style::DarkTechno => &[(0.75, 0.2)],
             Style::HipHop => &[(0.0, 1.4), (1.5, 0.45), (2.5, 1.4)],
@@ -504,6 +554,8 @@ pub fn sketch(spec: &Spec) -> Sketch {
             }
             // dark techno: the rumble, offbeat 16ths
             Style::DarkTechno => (0..16).filter(|s| s % 4 != 0).map(|s| (root_bass, s as f32 * 0.25, 0.15)).collect(),
+            // synthwave: the octave-bouncing 8th pulse
+            Style::Synthwave => (0..8).map(|e| (if e % 2 == 1 { root_bass + 12 } else { root_bass }, e as f32 * 0.5, 0.4)).collect(),
         };
         for (p, at, dur) in line {
             bass.push(Note { pitch: p, start: t0 + sw(at), dur, vel: hum(&mut rng, 96, 6.0) });
@@ -626,6 +678,20 @@ pub fn sketch(spec: &Spec) -> Sketch {
                     for s16 in 12..16 {
                         hit(SNARE, s16 as f32 * 0.25, 70 + (s16 as u8 - 12) * 10, &mut rng);
                     }
+                }
+            }
+            Style::Synthwave => {
+                // four on the floor, a big (gated-sounding) snare on 2 and 4, straight 8th hats
+                for b in 0..4 {
+                    hit(KICK, b as f32, 104, &mut rng);
+                }
+                hit(SNARE, 1.0, 116, &mut rng);
+                hit(SNARE, 3.0, 116, &mut rng);
+                for e in 0..8 {
+                    hit(HAT, e as f32 * 0.5, if e % 2 == 0 { 76 } else { 58 }, &mut rng);
+                }
+                if bar % 2 == 1 {
+                    hit(OPEN_HAT, 3.5, 80, &mut rng);
                 }
             }
             Style::Darkwave => {
@@ -810,6 +876,15 @@ pub fn sketch(spec: &Spec) -> Sketch {
         parts.push(Part { name: "lead", notes: lead });
     }
     parts.retain(|p| !p.notes.is_empty());
+    if spec.fade {
+        // the clip fades away: velocities fall to a fifth by the end
+        let len = (spec.bars as f32 * 4.0).max(1.0);
+        for p in parts.iter_mut() {
+            for n in p.notes.iter_mut() {
+                n.vel = ((n.vel as f32) * (1.0 - 0.8 * (n.start / len).clamp(0.0, 1.0))).max(1.0) as u8;
+            }
+        }
+    }
     Sketch { spec: spec.clone(), chords: names, parts }
 }
 
@@ -1019,6 +1094,10 @@ pub fn sounds(style: Style, part: &str) -> (&'static str, &'static [&'static str
         (HipHop, _) => ("sounds", &["Dusty Bells", "Basic Retro Lead"]),
         (Trap, _) => ("sounds", &["Dreamscape Lead", "Basic Bells"]),
         (Pop, _) => ("sounds", &["Sweet Lead", "Basic Glide Lead"]),
+        (Synthwave, "drums") => ("drums", &["LD Core Kit", "DMX Core Kit", "707 Core Kit"]),
+        (Synthwave, "bass") => ("sounds", &["Basic Jupo Bass", "Analog Bass", "Basic Saw Bass"]),
+        (Synthwave, "chords") => ("sounds", &["String Machine", "Basic Jun Strings", "Cars In The 80s Keys"]),
+        (Synthwave, _) => ("sounds", &["Basic Retro Lead", "Superstring Lead", "Basic Glide Lead"]),
         (Ambient, _) => ("sounds", &["Mellow Bells", "Ethereal Brushed Bells"]),
         // the dark styles: harsh kits, reese / distorted basses, metal, choirs, organs
         (Industrial, "drums") => ("drums", &["Fabrik Kit", "Ironman Kit", "Railway Kit", "Driller Kit", "909 Core Kit"]),
@@ -1149,6 +1228,8 @@ pub fn duck(style: Style, part: &str, pump: i8) -> Option<Duck> {
         (Lofi, "chords") => d(-20.0, 2.0, 0.5),
         (Pop, "bass") | (HipHop, "bass") | (Jungle, "bass") | (Darkwave, "bass") => d(-20.0, 3.0, 0.3),
         (Pop, "chords") => d(-16.0, 1.8, 0.4),
+        (Synthwave, "bass") => d(-22.0, 3.5, 0.35),
+        (Synthwave, "chords") => d(-20.0, 2.5, 0.5),
         _ => None,
     };
     // asked for pump on a style that has none here: a moderate duck on bass and chords
@@ -1269,6 +1350,9 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
         (Pop, "drums") => &["Mix Gel"],
         (Pop, "chords") => &["Warm Ensemble"],
         (Pop, "lead") => &["Slap Back"],
+        (Synthwave, "drums") => &["Mix Gel"],
+        (Synthwave, "chords") => &["Warm Ensemble"],
+        (Synthwave, "lead") => &["Slap Back"],
         (Ambient, "chords") => &["Large Hall"],
         (Ambient, "lead") => &["Longest Ping Pong"],
         (_, "break") => &["A Bit Warmer"],
@@ -1318,6 +1402,7 @@ pub fn base_mix(style: Style, part: &str) -> [f32; 3] {
         Style::Jungle => 0.22,
         Style::Darkwave => 0.32,
         Style::WitchHouse => 0.5,
+        Style::Synthwave => 0.3,
     };
     match part {
         "drums" => [0.82, 0.0, 0.05],
@@ -1358,7 +1443,7 @@ const SOUND_WORDS: &[(&str, &str, &str)] = &[
 ];
 
 /// Which part a word names.
-fn part_word(w: &str) -> Option<&'static str> {
+pub(crate) fn part_word(w: &str) -> Option<&'static str> {
     Some(match w {
         "drums" | "drum" | "beat" | "kit" | "hats" | "hat" | "hihats" | "kick" | "snare" | "percussion" => "drums",
         "bass" | "bassline" | "808" | "sub" => "bass",
@@ -1984,6 +2069,30 @@ pub fn song_form(spec: &Spec) -> Vec<(&'static str, usize)> {
     vec![("intro", k), ("verse", 2 * k), (peak, 2 * k), ("breakdown", k), (peak, 2 * k), ("outro", k)]
 }
 
+/// The song as it will be built: the form asked for in words (`spec.form`), or the style's usual
+/// one with each block the sketch's length.
+pub fn song_plan(spec: &Spec) -> Vec<Section> {
+    if !spec.form.is_empty() {
+        return spec.form.clone();
+    }
+    song_form(spec).into_iter().map(|(kind, blocks)| Section { kind: kind.to_string(), bars: blocks * spec.bars, lift: 0, fade: false, only: Vec::new() }).collect()
+}
+
+/// A section kind as the fixed word the composer knows (unknown words play as a verse).
+pub fn kind_word(k: &str) -> &'static str {
+    match k {
+        "intro" => "intro",
+        "prechorus" => "prechorus",
+        "chorus" => "chorus",
+        "drop" => "drop",
+        "breakdown" => "breakdown",
+        "bridge" => "bridge",
+        "solo" => "solo",
+        "outro" => "outro",
+        _ => "verse",
+    }
+}
+
 /// How a section differs from the verse (the sketch as it is), and which parts sit it out.
 pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) {
     let mut s = spec.clone();
@@ -1998,6 +2107,10 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
                 if lift == verse { if spec.minor { [5, 2, 6, 0] } else { [3, 0, 4, 5] } } else { lift }
             }
             "breakdown" => if spec.minor { [3, 5, 3, 4] } else { [5, 3, 5, 4] },
+            // the pre-chorus leans on IV and V (iv and v / VI and VII) and never lands home
+            "prechorus" => if spec.minor { [5, 6, 3, 4] } else { [3, 4, 5, 4] },
+            // the bridge goes somewhere new: III VII iv v / vi IV I V
+            "bridge" => if spec.minor { [2, 6, 3, 4] } else { [5, 3, 0, 4] },
             "outro" => [verse[0], verse[1], verse[2], 0],
             _ => verse,
         });
@@ -2027,6 +2140,24 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
             s.energy = (s.energy - 1).max(-2);
             s.lead = false;
             &["break", "lead"]
+        }
+        "prechorus" => {
+            // tension: no lead yet, the build into the chorus does the rest
+            s.lead = false;
+            s.seed = s.seed.wrapping_add(5);
+            &["break"]
+        }
+        "bridge" => {
+            s.energy = (s.energy - 1).max(-2);
+            s.lead = true;
+            s.seed = s.seed.wrapping_add(23);
+            &["break"]
+        }
+        "solo" => {
+            s.lead = true;
+            s.energy = (s.energy + 1).min(2);
+            s.seed = s.seed.wrapping_add(29);
+            &[]
         }
         _ => {
             s.lead = false;
@@ -2132,18 +2263,32 @@ pub fn pick_run(free: &[usize], need: usize) -> Vec<usize> {
 /// bars" and so on, below whatever is already there. Parts that sit a section out get no clip.
 /// Live's API has no follow actions, so Lookout plays it through itself (`play_song`).
 pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::Result<String> {
-    let form = song_form(&sess.spec);
-    let bars = sess.spec.bars;
+    let plan = song_plan(&sess.spec);
+    let form: Vec<(&'static str, &Section)> = plan.iter().map(|x| (kind_word(&x.kind), x)).collect();
     let slots = song_slots(sess, form.len())?;
     let first = slots[0];
+    let flat = sess.spec.flat_key();
     let mut order = Vec::new();
     let mut lines = Vec::new();
-    for (i, (kind, blocks)) in form.iter().enumerate() {
+    for (i, (kind, sec)) in form.iter().enumerate() {
+        let kind = *kind;
         let slot = slots[i];
-        let (mut spec, out) = section_spec(&sess.spec, kind);
+        let (mut spec, usual) = section_spec(&sess.spec, kind);
+        // the parts asked for by name ("an intro of pads only") and nothing else
+        let out: Vec<&'static str> = if sec.only.is_empty() {
+            usual.to_vec()
+        } else {
+            if sec.only.iter().any(|o| o == "lead") {
+                spec.lead = true;
+            }
+            ["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| !sec.only.iter().any(|o| o == p)).collect()
+        };
+        // a key change: this section (and the ones after it) up a step
+        spec.root = (spec.root + sec.lift) % 12;
+        spec.fade = sec.fade;
         // the whole section written out once (not a short loop going round), ending in a fill
         // or a build into the next section
-        let len = blocks * bars;
+        let len = sec.bars.max(1);
         spec.bars = len;
         let mut tmp = sess.clone();
         tmp.spec = spec;
@@ -2151,7 +2296,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         tmp.sections.retain(|x| x.0 != slot);
         tmp.sections.push((slot, kind.to_string()));
         tmp.ending = form.get(i + 1).map(|n| (kind.to_string(), n.0.to_string()));
-        tmp.rest = if out.is_empty() { vec!["-"] } else { out.to_vec() };
+        tmp.rest = if out.is_empty() { vec!["-"] } else { out.clone() };
         {
             // a reused scene: clear whatever Lookout left in it before
             let d = Daw::connect()?;
@@ -2170,11 +2315,35 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         sess.sections.retain(|x| x.0 != slot);
         sess.sections.push((slot, kind.to_string()));
         order.push((slot, len as f32 * 4.0));
-        let chords: Vec<String> = sketch(&tmp.spec).chords.into_iter().take(4).collect();
-        lines.push(format!("  scene {}: {kind}, {len} bars, {}{}", slot + 1, chords.join(" "), if out.is_empty() { String::new() } else { format!(" (no {})", out.join(", ")) }) + &if knobs.is_empty() { String::new() } else { format!(", knobs moving on {knobs}") });
+        let chords: Vec<String> = sketch(&tmp.spec).chords.into_iter().take(4).map(|c| spell(&c, flat || tmp.spec.flat_key())).collect();
+        let extra = format!("{}{}", if sec.lift > 0 { format!(", up {} semitone{} to {}", sec.lift, if sec.lift == 1 { "" } else { "s" }, tmp.spec.key_name()) } else { String::new() }, if sec.fade { ", fading out" } else { "" });
+        lines.push(format!("  scene {}: {kind}, {len} bars, {}{}{extra}", slot + 1, chords.join(" "), {
+            // the parts sitting out (a breakbeat only counts if the song has one)
+            let resting: Vec<&str> = out.iter().filter(|p| **p != "break" || sess.spec.breaks).copied().collect();
+            if resting.is_empty() { String::new() } else { format!(" (no {})", resting.join(", ")) }
+        }) + &if knobs.is_empty() { String::new() } else { format!(", knobs moving on {knobs}") });
     }
-    sess.slot = slots[1]; // the verse: what "make it darker" and friends change next
+    // the verse: what "make it darker" and friends change next
+    sess.slot = form.iter().position(|x| x.0 == "verse").map(|i| slots[i]).unwrap_or(slots[0]);
     sess.song = order.clone();
+    // an earlier, longer song's sections left below this one: Lookout's own scenes, so their
+    // clips go and the name is cleared (your own scenes are never touched)
+    if let Ok(d) = Daw::connect() {
+        let n = d.query("/live/song/get/num_scenes", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0).max(0) as usize;
+        let names = strs(&d.query("/live/song/get/track_names", &[]).unwrap_or_default());
+        for i in (0..n).filter(|i| !slots.contains(i)) {
+            let name = d.query("/live/scene/get/name", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_str().map(|x| x.to_string()))).unwrap_or_default();
+            if is_song_scene(&name) {
+                for (t, tn) in names.iter().enumerate() {
+                    if tn.starts_with("Lookout ") && tn != "Lookout jam" {
+                        delete_clip(&d, t, i);
+                    }
+                }
+                let _ = d.query("/live/scene/set/name", &[Arg::Int(i as i32), Arg::Str(String::new())]);
+                sess.sections.retain(|x| x.0 != i);
+            }
+        }
+    }
     let total: f32 = order.iter().map(|x| x.1).sum();
     let secs = total * 60.0 / sess.spec.bpm;
     let d = Daw::connect()?;
@@ -2542,6 +2711,8 @@ pub fn spec_from_heard(chords: &[String], bpm: f32, key: Option<&str>, style: Op
         breaks: style == Style::Jungle,
         crash: false,
         prog: None,
+        form: Vec::new(),
+        fade: false,
     }
 }
 
@@ -2584,7 +2755,7 @@ mod tests {
     #[test]
     fn every_part_stays_in_key_and_in_range() {
         for style in Style::ALL {
-            let spec = Spec { root: 2, minor: true, bpm: 90.0, style, bars: 8, seed: 3, lead: true, energy: 0, dark: 0, shift: 0, heard: None, breaks: false, crash: false, prog: None };
+            let spec = Spec { root: 2, minor: true, bpm: 90.0, style, bars: 8, seed: 3, lead: true, energy: 0, dark: 0, shift: 0, heard: None, breaks: false, crash: false, prog: None, form: Vec::new(), fade: false };
             let sk = sketch(&spec);
             for p in &sk.parts {
                 for n in &p.notes {

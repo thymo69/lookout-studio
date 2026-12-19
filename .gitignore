@@ -11,3 +11,4 @@ bench/results/race.jsonl
 bench/results/input-line.png
 # recordings made by tests or the mix check
 *.wav
+bench/ladder-out/

@@ -83,7 +83,7 @@ fn ramp(a: f32, b: f32, x: f32) -> f32 {
 /// steps a sixteenth apart where it moves, around the knob's own setting `at`. `seed` varies
 /// the details from take to take.
 pub fn curve(role: Role, kind: &str, part: &str, beats: f32, at: f32, seed: u64) -> Vec<(f32, f32)> {
-    let peak = kind == "chorus" || kind == "drop";
+    let peak = kind == "chorus" || kind == "drop" || kind == "solo";
     let phase = (seed % 997) as f32 / 997.0 * std::f32::consts::TAU;
     let bars = (beats / 4.0).max(1.0);
     // how far it may move: a share of the room between the setting and the end of the range
@@ -99,6 +99,8 @@ pub fn curve(role: Role, kind: &str, part: &str, beats: f32, at: f32, seed: u64)
             (Role::Bright, "outro") => ramp(at, down(0.7), x),
             // the breakdown sits dark, then rises over its last four bars into the drop
             (Role::Bright, "breakdown") => ramp(down(0.5), up(0.35), last(4.0_f32.min(bars))),
+            // the pre-chorus winds up: the filter opens all the way through it
+            (Role::Bright, "prechorus") => ramp(down(0.35), up(0.4), x),
             // the peak is brighter, with a slow swell per four bars
             (Role::Bright, _) if peak => up(0.15) + 0.04 * ((bar / 4.0) * std::f32::consts::TAU + phase).sin(),
             // verses and loops breathe: a slow wave over two bars, a little
@@ -107,6 +109,9 @@ pub fn curve(role: Role, kind: &str, part: &str, beats: f32, at: f32, seed: u64)
             // throws at the end of each four-bar phrase on the lead and chords
             (Role::Space, "breakdown") | (Role::Space, "outro") => ramp(at, up(0.45), x),
             (Role::Space, "intro") => ramp(up(0.35), at, x),
+            (Role::Space, "bridge") => ramp(at, up(0.3), x),
+            // a swell of space over the pre-chorus's last bar, into the chorus
+            (Role::Space, "prechorus") => up(last(1.0) * 0.4),
             (Role::Space, _) => {
                 let wash = if kind != "loop" { last(1.0) * 0.3 } else { 0.0 };
                 let in_bar = bar.fract() * 4.0; // beat in the bar
@@ -116,9 +121,10 @@ pub fn curve(role: Role, kind: &str, part: &str, beats: f32, at: f32, seed: u64)
             // grit pushes in the peak, eases off in the breakdown
             (Role::Grit, _) if peak => up(0.2),
             (Role::Grit, "breakdown") => down(0.3),
+            (Role::Grit, "prechorus") => ramp(at, up(0.25), x),
             (Role::Grit, _) => return None,
             // motion: deeper where there's room to hear it
-            (Role::Motion, "breakdown") | (Role::Motion, "intro") => up(0.3),
+            (Role::Motion, "breakdown") | (Role::Motion, "intro") | (Role::Motion, "bridge") => up(0.3),
             (Role::Motion, _) => at + 0.05 * ((bar / 8.0) * std::f32::consts::TAU + phase).cos(),
         })
     };
@@ -203,5 +209,18 @@ mod tests {
         assert!(sp.iter().any(|p| p.0 >= 15.0 && p.0 < 16.0 && p.1 > 0.4), "{sp:?}");
         // grit only moves where it means something
         assert!(curve(Role::Grit, "verse", "bass", 32.0, 0.3, 1).is_empty());
+    }
+
+    #[test]
+    fn a_prechorus_winds_up_into_the_chorus() {
+        let pre = curve(Role::Bright, "prechorus", "chords", 32.0, 0.5, 3);
+        assert!(pre.last().unwrap().1 > pre.first().unwrap().1 + 0.35, "{pre:?}");
+        let grit = curve(Role::Grit, "prechorus", "bass", 32.0, 0.3, 3);
+        assert!(!grit.is_empty() && grit.last().unwrap().1 > 0.4);
+        // space swells only in the last bar
+        let sp = curve(Role::Space, "prechorus", "lead", 32.0, 0.3, 3);
+        assert!(sp.iter().filter(|p| p.0 < 28.0).all(|p| (p.1 - 0.3).abs() < 0.01) && sp.last().unwrap().1 > 0.5, "{sp:?}");
+        // a solo moves like a chorus
+        assert_eq!(curve(Role::Grit, "solo", "lead", 16.0, 0.3, 1), curve(Role::Grit, "chorus", "lead", 16.0, 0.3, 1));
     }
 }

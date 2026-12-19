@@ -143,8 +143,21 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     if has(&["stop jamming", "stop the jam", "jam off"]) {
         return Intent::Jam("off".into());
     }
+    // one word: a beat, or a song
+    let bare = l.trim_matches(|c: char| !c.is_alphanumeric());
+    if ["beat", "a beat", "new beat", "another beat", "beat please", "a new beat"].contains(&bare) {
+        return Intent::Sketch(q.to_string());
+    }
+    if ["song", "a song", "new song", "another song", "song please", "a new song"].contains(&bare) {
+        return Intent::Song(q.to_string());
+    }
     if has(&["what i'm playing", "what im playing", "what i am playing", "my loop", "this loop", "what i played"]) && has(&["build", "make", "produce", "turn", "write"]) {
         return Intent::FromLoop(l.clone());
+    }
+    // a whole brief for a new song ("Compose a synthwave anthem in D major: an intro of pads,
+    // then…") is a new song, never a change to the last one, even when it says "arrangement"
+    if crate::brief::is_song_brief(q) || producer::wants_sketch(q) && (crate::brief::section_count(q) >= 3 || crate::brief::target_secs(q).is_some()) {
+        return Intent::Song(q.to_string());
     }
     if has_session && has(&["check the mix", "check my mix", "check mix", "mix check", "how does the mix", "how's the mix", "hows the mix", "listen to the mix"]) {
         return Intent::Check { fix: false, parts: true };
@@ -162,7 +175,7 @@ pub fn route(q: &str, has_session: bool) -> Intent {
         return Intent::PlaySong;
     }
     // "make a song", "write a full song", "make a dark techno song": the whole song, not a loop
-    if producer::wants_sketch(q) && has(&["song", "full track", "whole track", "full tune"]) && !has(&["beat", "loop", "groove", "sketch"]) {
+    if producer::wants_sketch(q) && has(crate::brief::SONG_NOUNS) && !has(&["beat", "loop", "groove", "sketch"]) {
         return Intent::Song(q.to_string());
     }
     if producer::wants_sketch(q) {
@@ -195,10 +208,17 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     let r = match i {
         Intent::Sketch(req) => {
             let mut spec = producer::parse_request(&req);
+            let brief = crate::brief::read(&req, &mut spec);
+            spec.form.clear(); // a beat is one loop: the form only matters for a song
             let sky = producer::sky_spin(&mut spec, &crate::sky::now());
             let mut sounds = Default::default();
             let leaned = memory::lean(&mut spec, &mut sounds, &req);
+            sounds.extend(brief.sounds.clone());
             say(format!("sketching: {} ({sky}){}", if req.is_empty() { "lofi in A minor" } else { &req }, learned_note(&leaned)));
+            let r = brief.report();
+            if !r.is_empty() {
+                say(r);
+            }
             let mut sess = Session::new(spec, 0);
             sess.sounds = sounds;
             memory::note_made("beat", &sess.spec, &req);
@@ -232,10 +252,17 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         }
         Intent::Song(req) => {
             let mut spec = producer::parse_request(&req);
+            let brief = crate::brief::read(&req, &mut spec);
             let sky = producer::sky_spin(&mut spec, &crate::sky::now());
             let mut sounds = Default::default();
             let leaned = memory::lean(&mut spec, &mut sounds, &req);
+            // the words win over habits
+            sounds.extend(brief.sounds.clone());
             say(format!("writing a song: {} ({sky}){}", if req.is_empty() { "lofi in A minor" } else { &req }, learned_note(&leaned)));
+            let r = brief.report();
+            if !r.is_empty() {
+                say(r);
+            }
             let mut sess = Session::new(spec, 0);
             sess.sounds = sounds;
             memory::note_made("song", &sess.spec, &req);
@@ -356,9 +383,31 @@ mod tests {
         assert_eq!(r("what note is this"), Intent::Tuner);
         assert_eq!(r("what can you do"), Intent::Help);
         assert!(matches!(r("build something on what I'm playing"), Intent::FromLoop(_)));
+        // one word is enough
+        assert!(matches!(r("beat"), Intent::Sketch(_)));
+        assert!(matches!(r("song"), Intent::Song(_)));
+        assert!(matches!(r("a new song!"), Intent::Song(_)));
         // without a sketch there is nothing to check or arrange
         assert!(matches!(route("check the mix", false), Intent::Chat(_)));
         assert!(matches!(route("who painted the mona lisa", false), Intent::Chat(_)));
+    }
+
+    #[test]
+    fn a_grand_brief_is_a_new_song_not_a_change() {
+        // with a sketch already there, a long brief must not be read as a change to it
+        let r = |q: &str| route(q, true);
+        let grand = "Compose a grand exhibition piece for a gallery opening: a cinematic, uplifting synthwave anthem in D major at 108 bpm, \
+            about four minutes long. Open with a slow atmospheric intro of warm pads only, then a verse, a pre-chorus, a soaring chorus, \
+            a quiet breakdown, a key change for the final chorus, and an outro that fades out.";
+        assert!(matches!(r(grand), Intent::Song(_)));
+        // no "make" word, but clearly a brief
+        assert!(matches!(r("A melancholic lofi ballad in Bb minor: intro, verse, chorus, bridge, chorus, outro, with rhodes and upright bass"), Intent::Song(_)));
+        assert!(matches!(r("compose a piece in E major"), Intent::Song(_)));
+        assert!(matches!(r("write me a house track, about 3 minutes, intro verse drop breakdown drop outro"), Intent::Song(_)));
+        // short changes are still changes, beats still beats
+        assert!(matches!(r("make it darker"), Intent::Change(_) | Intent::Chat(_)));
+        assert!(matches!(r("compose a lofi beat"), Intent::Sketch(_)));
+        assert!(!matches!(r("what key is a song in usually when it is sad and slow and has a long intro section"), Intent::Change(_)));
     }
 
     #[test]
