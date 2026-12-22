@@ -12,7 +12,8 @@ request "wait 20" lets it listen along, then prints what it did about it.
 """
 import json, os, socket, struct, subprocess, sys, tempfile, threading, time
 
-TICK = float(os.environ.get("TICK", "0.02"))  # AbletonOSC answers about every 0.1 s
+# As AbletonOSC does, everything that has arrived is answered at once, every TICK seconds (0.1 in Live)
+TICK = float(os.environ.get("TICK", "0.02"))
 
 def dec(b):
     def s(i):
@@ -44,7 +45,7 @@ class Live(threading.Thread):
         self.s.bind(("127.0.0.1", 11000))
         self.tracks, self.scenes, self.clips, self.arr = [], [""], {}, {}
         self.n = self.asked = 0
-        self.fired, self.unknown = [], set()
+        self.fired, self.unknown, self.errors = [], set(), []
         self.tempo, self.playing = 120.0, 0
         self.t0, self.vol, self.first = time.time(), {}, {}
 
@@ -61,18 +62,27 @@ class Live(threading.Thread):
     def run(self):
         # FREEZE=200:6 stands still for 6 s at message 200, as Live does now and then
         freeze = [int(v) for v in os.environ.get("FREEZE", "0:0").split(":")]
+        self.s.setblocking(False)
+        self.count = {}
         while True:
             try:
                 b, _ = self.s.recvfrom(65536)
+            except BlockingIOError:
+                time.sleep(TICK)
+                continue
             except ConnectionResetError:  # Windows: the asker hung up before the answer
                 continue
             addr, a = dec(b)
             self.n += 1
+            self.count[addr] = self.count.get(addr, 0) + 1
             if self.n == freeze[0]: time.sleep(freeze[1])
-            r = self.do(addr, a)
+            try:
+                r = self.do(addr, a)
+            except (IndexError, KeyError) as e:  # Live's own errors come back like this
+                self.errors.append((addr, a[:3], repr(e)))
+                addr, r = "/live/error", [repr(e)]
             if r is not None:
                 self.asked += 1
-                time.sleep(TICK)
                 self.s.sendto(enc(addr, r), ("127.0.0.1", 11001))
 
     def do(self, x, a):
@@ -124,8 +134,9 @@ class Live(threading.Thread):
         if x == "/live/simpler/slice": return [a[0], 16, 0, "", 0, 0]
         if x == "/live/arrangement/clear": self.arr[a[0]] = []; return [a[0]]
         if x == "/live/arrangement/place":
+            if (a[0], a[1]) not in C: return [a[0], a[2], 0.0]
             self.arr.setdefault(a[0], []).append((a[2], list(C[(a[0], a[1])]["notes"])))
-            return [a[0]]
+            return [a[0], a[2], float(C[(a[0], a[1])]["len"])]
         if x in ("/live/clip/set/name", "/live/song/set/root_note", "/live/song/set/scale_name") or "/set/" in x or "stop" in x or "/show" in x: return
         self.unknown.add(x)
 
@@ -171,6 +182,8 @@ def main():
         ask(q)
     print("tracks", [(t["name"], t["dev"]) for t in live.tracks])
     print("unanswered addresses:", sorted(live.unknown))
+    print("errors:", live.errors[:10], len(live.errors))
+    if os.environ.get("COUNT"): print("messages:", sorted(live.count.items(), key=lambda x: -x[1])[:20])
     p.kill()
 
 if __name__ == "__main__":

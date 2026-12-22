@@ -4,7 +4,7 @@
 //! tested) and a builder that writes those parts into Ableton Live through AbletonOSC. It only
 //! ever creates or reuses its own "Lookout ..." tracks; it never deletes yours.
 
-use crate::osc::{Arg, Daw};
+use crate::osc::{Arg, Batch, Daw};
 use serde_json::{json, Value};
 
 pub const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -1014,14 +1014,28 @@ pub fn status(d: &Daw) -> anyhow::Result<Value> {
     Ok(json!({"live": ver.iter().map(|a| a.to_json()).collect::<Vec<_>>(), "tempo": tempo, "playing": playing, "tracks": tracks}))
 }
 
-/// Find a track by exact name (case-insensitive).
-/// Delete a session clip if the slot has one. (Deleting from an empty slot makes Live answer with
-/// an error, which would then be read as the reply to the next question.)
-fn delete_clip(d: &Daw, track: usize, slot: usize) {
-    let at = [Arg::Int(track as i32), Arg::Int(slot as i32)];
-    if d.query("/live/clip_slot/get/has_clip", &at).ok().and_then(|v| v.get(2).and_then(|a| a.as_i32())) == Some(1) {
-        let _ = d.send("/live/clip_slot/delete_clip", &at);
-        let _ = d.query("/live/clip_slot/get/has_clip", &at);
+/// Whether a reply to `has_clip` says yes.
+fn yes_clip(r: &anyhow::Result<Vec<Arg>>) -> bool {
+    r.as_ref().ok().and_then(|v| v.get(2).and_then(|a| a.as_i32())) == Some(1)
+}
+
+/// Which of these (track, slot) places hold a clip.
+fn have_clips(d: &Daw, at: &[(usize, usize)]) -> Vec<bool> {
+    let mut b = Batch::default();
+    for (t, s) in at {
+        b.ask("/live/clip_slot/get/has_clip", vec![Arg::Int(*t as i32), Arg::Int(*s as i32)]);
+    }
+    d.run(b).iter().map(yes_clip).collect()
+}
+
+/// Delete the session clips at these (track, slot) places, where there are any. (Deleting from an
+/// empty slot makes Live answer with an error, so it is asked first.)
+fn delete_clips(d: &Daw, at: &[(usize, usize)]) {
+    if at.is_empty() {
+        return;
+    }
+    for ((t, s), _) in at.iter().zip(have_clips(d, at)).filter(|x| x.1) {
+        let _ = d.send("/live/clip_slot/delete_clip", &[Arg::Int(*t as i32), Arg::Int(*s as i32)]);
     }
 }
 
@@ -1034,6 +1048,7 @@ pub fn track_names(d: &Daw) -> anyhow::Result<Vec<String>> {
     Ok(strs(&d.query("/live/song/get/track_names", &[])?))
 }
 
+/// Find a track by exact name (case-insensitive).
 pub fn find_track(d: &Daw, name: &str) -> anyhow::Result<Option<usize>> {
     let names = strs(&d.query("/live/song/get/track_names", &[])?);
     Ok(names.iter().position(|n| n.eq_ignore_ascii_case(name)))
@@ -1109,63 +1124,82 @@ pub fn ensure_track(d: &Daw, name: &str) -> anyhow::Result<(usize, bool)> {
     Ok((i, true))
 }
 
-/// Write a clip of `notes` into track `track`, slot `slot` (replacing what is there).
-pub fn write_clip(d: &Daw, track: usize, slot: usize, beats: f32, name: &str, notes: &[Note]) -> anyhow::Result<()> {
-    let (t, s) = (Arg::Int(track as i32), Arg::Int(slot as i32));
-    // enough scenes for the slot
-    let scenes = d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0) as usize;
+/// Make sure Live has a scene for `slot`.
+fn ensure_scene(d: &Daw, slot: usize) -> anyhow::Result<()> {
+    let count = || -> anyhow::Result<usize> { Ok(d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0) as usize) };
+    let scenes = count()?;
+    if scenes > slot {
+        return Ok(());
+    }
     for _ in scenes..=slot {
         d.send("/live/song/create_scene", &[Arg::Int(-1)])?;
     }
     // Live makes scenes in its own time: wait until the slot is really there before using it
     // (using it too soon is Live's "Index out of range")
-    if scenes <= slot {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        loop {
-            let n = d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0) as usize;
-            if n > slot {
-                break;
-            }
-            if std::time::Instant::now() > until {
-                anyhow::bail!("Live didn't make scene {} in time", slot + 1);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while count()? <= slot {
+        if std::time::Instant::now() > until {
+            anyhow::bail!("Live didn't make scene {} in time", slot + 1);
         }
-    }
-    let has = d.query("/live/clip_slot/get/has_clip", &[t.clone(), s.clone()])?.get(2).and_then(|a| a.as_i32()).unwrap_or(0) != 0;
-    if has {
-        d.send("/live/clip_slot/delete_clip", &[t.clone(), s.clone()])?;
-    }
-    d.send("/live/clip_slot/create_clip", &[t.clone(), s.clone(), Arg::Float(beats)])?;
-    // wait until Live has made it
-    let _ = d.query("/live/clip_slot/get/has_clip", &[t.clone(), s.clone()])?;
-    d.send("/live/clip/set/name", &[t.clone(), s.clone(), Arg::Str(name.into())])?;
-    for chunk in notes.chunks(64) {
-        let mut args = vec![t.clone(), s.clone()];
-        for n in chunk {
-            args.extend([Arg::Int(n.pitch as i32), Arg::Float(n.start), Arg::Float(n.dur), Arg::Int(n.vel as i32), Arg::Int(0)]);
-        }
-        d.send("/live/clip/add/notes", &args)?;
-    }
-    // read back to be sure the notes landed (a long clip in windows: one reply has to fit in a
-    // single UDP packet)
-    let got = if notes.len() <= 400 {
-        d.query("/live/clip/get/notes", &[t, s])?.len().saturating_sub(2) / 5
-    } else {
-        let mut n = 0;
-        let mut at = 0.0f32;
-        while at < beats {
-            // notes are counted by start time, so each one lands in exactly one window
-            let v = d.query("/live/clip/get/notes", &[t.clone(), s.clone(), Arg::Int(0), Arg::Int(128), Arg::Float(at), Arg::Float(16.0)])?;
-            n += v.len().saturating_sub(2) / 5;
-            at += 16.0;
-        }
-        n
-    };
-    if got < notes.len() {
-        anyhow::bail!("clip {name}: wrote {} notes, Live has {got}", notes.len());
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Ok(())
+}
+
+/// A clip to write.
+struct Clip {
+    track: usize,
+    slot: usize,
+    beats: f32,
+    name: String,
+    notes: Vec<Note>,
+}
+
+impl Clip {
+    /// The messages that write it (`has`: over the clip that is there now), then the questions
+    /// that read its notes back. Returns where their replies will be.
+    fn put(&self, b: &mut Batch, has: bool) -> Vec<usize> {
+        let at = || vec![Arg::Int(self.track as i32), Arg::Int(self.slot as i32)];
+        let with = |more: Vec<Arg>| at().into_iter().chain(more).collect::<Vec<_>>();
+        if has {
+            b.tell("/live/clip_slot/delete_clip", at());
+        }
+        b.tell("/live/clip_slot/create_clip", with(vec![Arg::Float(self.beats)]));
+        b.tell("/live/clip/set/name", with(vec![Arg::Str(self.name.clone())]));
+        for chunk in self.notes.chunks(64) {
+            b.tell("/live/clip/add/notes", with(chunk.iter().flat_map(|n| [Arg::Int(n.pitch as i32), Arg::Float(n.start), Arg::Float(n.dur), Arg::Int(n.vel as i32), Arg::Int(0)]).collect()));
+        }
+        // a long clip in windows: one reply has to fit in a single UDP packet
+        if self.notes.len() <= 400 {
+            return vec![b.ask("/live/clip/get/notes", at())];
+        }
+        // (notes are counted by start time, so each one lands in exactly one window)
+        (0..(self.beats / 16.0).ceil() as usize).map(|i| b.ask("/live/clip/get/notes", with(vec![Arg::Int(0), Arg::Int(128), Arg::Float(i as f32 * 16.0), Arg::Float(16.0)]))).collect()
+    }
+
+    /// Be sure the notes landed.
+    fn check(&self, replies: &[anyhow::Result<Vec<Arg>>], asked: &[usize]) -> anyhow::Result<()> {
+        let mut got = 0;
+        for i in asked {
+            match &replies[*i] {
+                Ok(v) => got += v.len().saturating_sub(2) / 5,
+                Err(e) => anyhow::bail!("clip {}: {e}", self.name),
+            }
+        }
+        if got < self.notes.len() {
+            anyhow::bail!("clip {}: wrote {} notes, Live has {got}", self.name, self.notes.len());
+        }
+        Ok(())
+    }
+}
+
+/// Write a clip of `notes` into track `track`, slot `slot` (replacing what is there).
+pub fn write_clip(d: &Daw, track: usize, slot: usize, beats: f32, name: &str, notes: &[Note]) -> anyhow::Result<()> {
+    ensure_scene(d, slot)?;
+    let c = Clip { track, slot, beats, name: name.into(), notes: notes.to_vec() };
+    let mut b = Batch::default();
+    let asked = c.put(&mut b, have_clips(d, &[(track, slot)])[0]);
+    c.check(&d.run(b), &asked)
 }
 
 /// Live browser picks per style and part: (category, names to try in order). Names are
@@ -1368,7 +1402,12 @@ pub fn duck(style: Style, part: &str, pump: i8) -> Option<Duck> {
 /// Put the sidechain on a Lookout track for its part (or take it off): the producer's own
 /// compressor goes last in the chain, keyed from the drums track. Returns a report line.
 pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32, pump: i8) -> Option<String> {
-    for (i, dev) in devices(d, track).iter().enumerate().rev() {
+    let devs = devices(d, track);
+    sidechain_on(d, track, &devs, style, part, bpm, pump)
+}
+
+fn sidechain_on(d: &Daw, track: usize, devs: &[String], style: Style, part: &str, bpm: f32, pump: i8) -> Option<String> {
+    for (i, dev) in devs.iter().enumerate().rev() {
         if dev == SIDECHAIN {
             d.send("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
         }
@@ -1491,7 +1530,10 @@ pub fn is_our_fx(dev: &str) -> bool {
 
 /// Make the effects after the instrument match `want`: remove the producer's old ones, add the new.
 pub fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String>> {
-    let devs = devices(d, track);
+    fx_on(d, track, &devices(d, track), want)
+}
+
+fn fx_on(d: &Daw, track: usize, devs: &[String], want: &[&str]) -> anyhow::Result<Vec<String>> {
     // the sidechain compressor is apply_sidechain's to manage
     let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x) && x.as_str() != SIDECHAIN).collect();
     if have.len() == want.len() && have.iter().zip(want).all(|(h, w)| h.eq_ignore_ascii_case(w)) {
@@ -1935,8 +1977,12 @@ pub fn devices(d: &Daw, track: usize) -> Vec<String> {
 
 /// Put `want` ("category:name") on a Lookout track, replacing what the producer loaded before.
 pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
-    let (cat, name) = want.split_once(':').unwrap_or(("sounds", want));
     let before = devices(d, track);
+    swap_on(d, track, want, &before)
+}
+
+fn swap_on(d: &Daw, track: usize, want: &str, before: &[String]) -> anyhow::Result<String> {
+    let (cat, name) = want.split_once(':').unwrap_or(("sounds", want));
     let got = load_sound(d, track, cat, &[name])?;
     let after = devices(d, track);
     // Live either replaced the instrument or added the new one after the old ones: drop the old
@@ -1948,15 +1994,15 @@ pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
     Ok(got)
 }
 
-/// Give a part's track its sound, effects and sidechain. Returns the devices it ends up with.
-fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, instruments: bool, report: &mut Vec<String>) -> Vec<String> {
-    let mut devs = devices(d, track);
+/// Give a part's track its sound, effects and sidechain. `devs` is what it has now; returns what
+/// it ends up with.
+fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, mut devs: Vec<String>, instruments: bool, report: &mut Vec<String>) -> Vec<String> {
     if let Some(want) = sess.sounds.get(part) {
         let wanted = want.split_once(':').map(|x| x.1).unwrap_or(want);
         // already there? ("funky break" is on if the device is "Break Funky 102 bpm")
         let has = |dev: &str| dev.eq_ignore_ascii_case(wanted) || wanted.split_whitespace().all(|w| dev.to_lowercase().contains(&w.to_lowercase()));
         if devs.first().map(|x| !has(x)).unwrap_or(true) {
-            match swap_sound(d, track, want) {
+            match swap_on(d, track, want, &devs) {
                 Ok(_) => devs = devices(d, track),
                 Err(_) if want.starts_with("plugins:") => report.push(format!("  {wanted} isn't in Live's Plug-Ins list, so {part} keeps its sound. Get it from {}, then turn on VST3 in Live's Plug-Ins settings", crate::palette::plugin(wanted).map(|p| p.1).unwrap_or("its maker"))),
                 Err(e) => report.push(format!("  couldn't load {wanted} on Lookout {part}: {e}")),
@@ -1984,7 +2030,7 @@ fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, instrument
         } else if restyle {
             let mut done = false;
             for n in names.iter() {
-                if swap_sound(d, track, &format!("{cat}:{n}")).is_ok() {
+                if swap_on(d, track, &format!("{cat}:{n}"), &devs).is_ok() {
                     done = true;
                     break;
                 }
@@ -1997,12 +2043,15 @@ fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, instrument
     // effects after the instrument
     if instruments && !devs.is_empty() {
         let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part)).unwrap_or(fx(s.style, part)) };
-        if set_fx(d, track, want).is_ok() {
+        let same = devs.iter().filter(|x| is_our_fx(x) && x.as_str() != SIDECHAIN).map(|x| x.to_lowercase()).eq(want.iter().map(|x| x.to_lowercase()));
+        if !same && fx_on(d, track, &devs, want).is_ok() {
             devs = devices(d, track);
         }
         let pump = if sess.nofx.contains(part) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
-        if let Some(r) = apply_sidechain(d, track, s.style, part, s.bpm, pump) {
+        if let Some(r) = sidechain_on(d, track, &devs, s.style, part, s.bpm, pump) {
             report.push(format!("  {}: {r}", part));
+        }
+        if duck(s.style, part, pump).is_some() || devs.iter().any(|x| x == SIDECHAIN) {
             devs = devices(d, track);
         }
     }
@@ -2066,8 +2115,13 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let sk = finished(sess);
     let slot = sess.slot;
     let d = Daw::connect()?;
-    d.query("/live/application/get/version", &[])?;
     let s = &sk.spec;
+    let mut b = Batch::default();
+    b.ask("/live/song/get/track_names", vec![]);
+    b.ask("/live/song/get/num_scenes", vec![]);
+    let mut first = d.run(b).into_iter();
+    let (names, scenes) = (first.next(), first.next());
+    let mut names = strs(&names.unwrap_or_else(|| Ok(Vec::new()))?);
     d.send("/live/song/set/tempo", &[Arg::Float(s.bpm)])?;
     d.send("/live/song/set/root_note", &[Arg::Int(s.root as i32)])?;
     d.send("/live/song/set/scale_name", &[Arg::Str(if s.minor { "Minor".into() } else { "Major".into() })])?;
@@ -2076,21 +2130,43 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let mut report = vec![format!("{} {} {}, {:.0} BPM, {} bars, scene {}: {}", s.key_name(), s.style.name(), section, s.bpm, s.bars, slot + 1, sk.chords.join(" – "))];
     let mut silent = Vec::new();
     let mut automated: Vec<String> = Vec::new();
-    for p in &sk.parts {
-        if sess.only.as_ref().is_some_and(|o| !o.contains(p.name)) {
-            continue;
+    if scenes.and_then(|r| r.ok()).and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0) <= slot as i32 {
+        ensure_scene(&d, slot)?;
+    }
+    let on = |names: &[String], part: &str| names.iter().position(|n| n.eq_ignore_ascii_case(&format!("Lookout {part}")));
+    let wanted: Vec<&Part> = sk.parts.iter().filter(|p| sess.only.as_ref().is_none_or(|o| o.contains(p.name))).collect();
+    // a part that sits this section out gets no clip
+    let (rest, playing): (Vec<&Part>, Vec<&Part>) = wanted.into_iter().partition(|p| p.notes.is_empty() && !sess.rest.is_empty());
+    // the tracks first: making one can remove an empty one, which moves the others along
+    let mut fresh = Vec::new();
+    for p in &playing {
+        if on(&names, p.name).is_none() {
+            ensure_track(&d, &format!("Lookout {}", p.name))?;
+            fresh.push(p.name);
+            names = track_names(&d)?;
         }
+    }
+    // what is on them, and which have a clip here already, asked together
+    let mut b = Batch::default();
+    let mut placed = Vec::new();
+    for p in &playing {
+        let Some(track) = on(&names, p.name) else { anyhow::bail!("Live has no Lookout {} track", p.name) };
+        placed.push((*p, track, b.ask("/live/track/get/devices/name", vec![Arg::Int(track as i32)]), b.ask("/live/clip_slot/get/has_clip", vec![Arg::Int(track as i32), Arg::Int(slot as i32)])));
+    }
+    // a part left out here (e.g. no lead in the intro) gets an empty slot, so the scene doesn't
+    // keep playing an old clip
+    let mut gone: Vec<(usize, usize)> = rest.iter().map(|p| p.name).chain((!s.lead).then_some("lead")).filter_map(|p| on(&names, p)).map(|t| (t, slot)).collect();
+    gone.sort();
+    gone.dedup();
+    let now = d.run(b);
+    delete_clips(&d, &gone);
+    let mut clips = Vec::new();
+    for (p, track, dev, has) in placed {
         let name = format!("Lookout {}", p.name);
-        if p.notes.is_empty() && !sess.rest.is_empty() {
-            // sits this section out: no clip (and none left over from before)
-            if let Ok(Some(t)) = find_track(&d, &name) {
-                delete_clip(&d, t, slot);
-            }
-            continue;
-        }
-        let (track, new) = ensure_track(&d, &name)?;
+        let new = fresh.contains(&p.name);
+        let devs = now[dev].as_ref().map(|v| strs(&v[1.min(v.len())..])).unwrap_or_default();
         // a track is dressed once a song, not once a section
-        let devs = if sess.dressed.contains(p.name) && !new { devices(&d, track) } else { dress(&d, sess, s, p.name, track, instruments, &mut report) };
+        let devs = if sess.dressed.contains(p.name) && !new { devs } else { dress(&d, sess, s, p.name, track, devs, instruments, &mut report) };
         if devs.is_empty() {
             silent.push(name.clone());
         }
@@ -2122,33 +2198,48 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
                 Err(e) => report.push(format!("  couldn't slice the break: {e}")),
             }
         }
-        write_clip(&d, track, slot, beats, &format!("{} {} {}", s.style.name(), section, p.name), &notes)?;
-        // the knobs move with the section (a loop on its own just breathes)
-        if !devs.is_empty() {
-            let kind = sess.ending.as_ref().map(|e| e.0.as_str()).unwrap_or("loop");
-            let moved = crate::automation::automate(&d, track, slot, p.name, kind, beats, s.seed);
-            if !moved.is_empty() {
-                automated.push(format!("{}: {}", p.name, moved.join(", ")));
-            }
+        let clip = Clip { track, slot, beats, name: format!("{} {} {}", s.style.name(), section, p.name), notes };
+        clips.push((p.name, clip, devs, yes_clip(&now[has]), new, sliced));
+    }
+    // the clips, their notes read back, the moving knobs and the mix, all together
+    let knobs = crate::automation::knobs(&d, &clips.iter().map(|c| (c.1.track, c.2.clone())).collect::<Vec<_>>());
+    // the knobs move with the section (a loop on its own just breathes)
+    let kind = sess.ending.as_ref().map(|e| e.0.as_str()).unwrap_or("loop");
+    let mut b = Batch::default();
+    let mut asked = Vec::new();
+    for ((part, clip, _, has, ..), knobs) in clips.iter().zip(&knobs) {
+        let notes = clip.put(&mut b, *has);
+        let moves: Vec<(usize, String)> = crate::automation::moves(knobs, clip.track, slot, part, kind, beats, s.seed).into_iter().map(|(args, what)| (b.ask("/live/clip/automate", args), what)).collect();
+        asked.push((notes, moves));
+    }
+    let mut replies = d.run(b);
+    // one that didn't land whole gets a second go on its own
+    for i in 0..clips.len() {
+        if clips[i].1.check(&replies, &asked[i].0).is_err() {
+            let c = &clips[i].1;
+            write_clip(&d, c.track, c.slot, c.beats, &c.name, &c.notes)?;
+            let mut b = Batch::default();
+            let again: Vec<(usize, String)> = crate::automation::moves(&knobs[i], c.track, slot, clips[i].0, kind, beats, s.seed).into_iter().map(|(args, what)| (replies.len() + b.ask("/live/clip/automate", args), what)).collect();
+            replies.extend(d.run(b));
+            asked[i].1 = again;
         }
-        let (vol, pan, verb, muted) = set_mix(&d, sess, s, p.name, track);
+    }
+    for ((part, clip, devs, _, new, sliced), (_, moves)) in clips.iter().zip(&asked) {
+        let moved: Vec<&str> = moves.iter().filter(|m| replies[m.0].is_ok()).map(|m| m.1.as_str()).collect();
+        if !moved.is_empty() {
+            automated.push(format!("{part}: {}", moved.join(", ")));
+        }
+        let (vol, pan, verb, muted) = set_mix(&d, sess, s, part, clip.track);
         report.push(format!(
-            "  {name}{}: {} notes{}, vol {:.2} pan {:+.2} verb {:.2}{}",
-            if new { " (new)" } else { "" },
-            notes.len(),
+            "  Lookout {part}{}: {} notes{}, vol {:.2} pan {:+.2} verb {:.2}{}",
+            if *new { " (new)" } else { "" },
+            clip.notes.len(),
             if devs.is_empty() { ", no instrument yet".to_string() } else { format!(" → {}{sliced}", devs.join(", ")) },
             vol,
             pan,
             verb,
             if muted { " (muted)" } else { "" }
         ));
-    }
-    // a part that this section leaves out (e.g. no lead in the intro) gets an empty slot, so the
-    // scene doesn't keep playing an old clip
-    if !s.lead {
-        if let Ok(Some(track)) = find_track(&d, "Lookout lead") {
-            delete_clip(&d, track, slot);
-        }
     }
     let gone: Vec<String> = std::mem::take(&mut *removed().lock().unwrap());
     if !gone.is_empty() {
@@ -2410,9 +2501,15 @@ pub fn song_slots(sess: &Session, need: usize) -> anyhow::Result<Vec<usize>> {
     let d = Daw::connect()?;
     let n = d.query("/live/song/get/num_scenes", &[])?.first().and_then(|a| a.as_i32()).unwrap_or(0).max(0) as usize;
     let mut free = Vec::new();
+    let mut b = Batch::default();
     for i in 0..n {
-        let empty = d.query("/live/scene/get/is_empty", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_i32())).unwrap_or(0) != 0;
-        let name = d.query("/live/scene/get/name", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_str().map(|x| x.to_string()))).unwrap_or_default();
+        b.ask("/live/scene/get/is_empty", vec![Arg::Int(i as i32)]);
+        b.ask("/live/scene/get/name", vec![Arg::Int(i as i32)]);
+    }
+    for (i, r) in d.run(b).chunks(2).enumerate() {
+        let second = |r: &anyhow::Result<Vec<Arg>>| r.as_ref().ok().and_then(|v| v.get(1).cloned());
+        let empty = second(&r[0]).and_then(|a| a.as_i32()).unwrap_or(0) != 0;
+        let name = second(&r[1]).and_then(|a| a.as_str().map(|x| x.to_string())).unwrap_or_default();
         let ours = is_song_scene(&name) || sess.sections.iter().any(|x| x.0 == i);
         if empty || ours {
             free.push(i);
@@ -2579,7 +2676,7 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
         for part in ["drums", "break", "bass", "chords", "lead"] {
             if let Some(t) = names.iter().position(|n| n.eq_ignore_ascii_case(&format!("Lookout {part}"))) {
                 if dress_again.contains(&part) {
-                    dress(&d, sess, &sess.spec, part, t, true, &mut report);
+                    dress(&d, sess, &sess.spec, part, t, devices(&d, t), true, &mut report);
                 }
                 set_mix(&d, sess, &sess.spec, part, t);
                 tracks.insert(part, t);
@@ -2599,13 +2696,10 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
         let mut tmp = section_session(sess, &plan, i, before.song[i].0);
         // a part that has gone from this section (no notes left) leaves no clip behind
         let playing: Vec<&str> = finished(&tmp).parts.iter().filter(|p| !p.notes.is_empty()).map(|p| p.name).collect();
-        let d = Daw::connect()?;
-        for p in parts.iter().filter(|p| !playing.contains(*p)) {
-            if let Some(t) = tracks.get(p) {
-                delete_clip(&d, *t, tmp.slot);
-            }
+        let gone: Vec<(usize, usize)> = parts.iter().filter(|p| !playing.contains(*p)).filter_map(|p| tracks.get(p)).map(|t| (*t, tmp.slot)).collect();
+        if !gone.is_empty() {
+            delete_clips(&Daw::connect()?, &gone);
         }
-        drop(d);
         tmp.dressed = dressed.clone();
         tmp.only = Some(parts.iter().filter(|p| playing.contains(*p)).map(|p| p.to_string()).collect());
         wrote += tmp.only.as_ref().map(|o| o.len()).unwrap_or(0);
@@ -2639,21 +2733,19 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
 
 /// Put each section's clips end to end on these tracks of the Arrangement. Returns how many.
 fn place_on_timeline(d: &Daw, tracks: &[usize], order: &[(usize, f32)]) -> usize {
+    let mut b = Batch::default();
     for t in tracks {
-        let _ = d.query("/live/arrangement/clear", &[Arg::Int(*t as i32)]);
+        b.ask("/live/arrangement/clear", vec![Arg::Int(*t as i32)]);
     }
     let mut at = 0.0f32;
-    let mut placed = 0;
     for (slot, beats) in order {
         for t in tracks {
-            let has = d.query("/live/clip_slot/get/has_clip", &[Arg::Int(*t as i32), Arg::Int(*slot as i32)]).ok().and_then(|v| v.get(2).and_then(|a| a.as_i32())) == Some(1);
-            if has && d.query("/live/arrangement/place", &[Arg::Int(*t as i32), Arg::Int(*slot as i32), Arg::Float(at)]).is_ok() {
-                placed += 1;
-            }
+            b.ask("/live/arrangement/place", vec![Arg::Int(*t as i32), Arg::Int(*slot as i32), Arg::Float(at)]);
         }
         at += beats;
     }
-    placed
+    // (an empty slot places nothing, and says so with a length of 0)
+    d.run(b).iter().skip(tracks.len()).filter(|r| r.as_ref().ok().and_then(|v| v.get(2).and_then(|a| a.as_f32())).unwrap_or(0.0) > 0.0).count()
 }
 
 /// Build the whole song in Session View: one scene per section, top to bottom in the order of
@@ -2672,6 +2764,13 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
     stop_song();
     sess.timeline = timeline;
     let mut dressed = std::collections::BTreeSet::new();
+    {
+        // reused scenes: clear whatever Lookout left in them before
+        let d = Daw::connect()?;
+        let names = track_names(&d)?;
+        let ours = names.iter().enumerate().filter(|(_, n)| n.starts_with("Lookout ")).map(|x| x.0);
+        delete_clips(&d, &ours.flat_map(|t| slots.iter().map(move |s| (t, *s))).collect::<Vec<_>>());
+    }
     for (i, (kind, sec)) in form.iter().enumerate() {
         let kind = *kind;
         let slot = slots[i];
@@ -2679,16 +2778,6 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         tmp.dressed = dressed.clone();
         let out = tmp.rest.clone();
         let len = tmp.spec.bars;
-        {
-            // a reused scene: clear whatever Lookout left in it before
-            let d = Daw::connect()?;
-            let names = strs(&d.query("/live/song/get/track_names", &[])?);
-            for (t, n) in names.iter().enumerate() {
-                if n.starts_with("Lookout ") {
-                    delete_clip(&d, t, slot);
-                }
-            }
-        }
         // build() opens its own connection to Live (one reply port), so ours waits
         let built = build(&tmp, false, true)?;
         dressed.extend(finished(&tmp).parts.iter().filter(|p| !p.notes.is_empty()).map(|p| p.name.to_string()));
@@ -2702,7 +2791,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         let extra = format!("{}{}", if sec.lift > 0 { format!(", up {} semitone{} to {}", sec.lift, if sec.lift == 1 { "" } else { "s" }, tmp.spec.key_name()) } else { String::new() }, if sec.fade { ", fading out" } else { "" });
         lines.push(format!("  scene {}: {kind}, {len} bars, {}{}{extra}", slot + 1, chords.join(" "), {
             // the parts sitting out (a breakbeat only counts if the song has one)
-            let resting: Vec<&str> = out.iter().filter(|p| **p != "break" || sess.spec.breaks).copied().collect();
+            let resting: Vec<&str> = out.iter().filter(|p| **p != "-" && (**p != "break" || sess.spec.breaks)).copied().collect();
             if resting.is_empty() { String::new() } else { format!(" (no {})", resting.join(", ")) }
         }) + &if knobs.is_empty() { String::new() } else { format!(", knobs moving on {knobs}") });
     }
@@ -2714,14 +2803,16 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
     if let Ok(d) = Daw::connect() {
         let n = d.query("/live/song/get/num_scenes", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0).max(0) as usize;
         let names = strs(&d.query("/live/song/get/track_names", &[]).unwrap_or_default());
-        for i in (0..n).filter(|i| !slots.contains(i)) {
-            let name = d.query("/live/scene/get/name", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_str().map(|x| x.to_string()))).unwrap_or_default();
+        let below: Vec<usize> = (0..n).filter(|i| !slots.contains(i)).collect();
+        let mut b = Batch::default();
+        for i in &below {
+            b.ask("/live/scene/get/name", vec![Arg::Int(*i as i32)]);
+        }
+        for (i, r) in below.into_iter().zip(d.run(b)) {
+            let name = r.ok().and_then(|v| v.get(1).and_then(|a| a.as_str().map(|x| x.to_string()))).unwrap_or_default();
             if is_song_scene(&name) {
-                for (t, tn) in names.iter().enumerate() {
-                    if tn.starts_with("Lookout ") && tn != "Lookout jam" {
-                        delete_clip(&d, t, i);
-                    }
-                }
+                let ours = names.iter().enumerate().filter(|(_, tn)| tn.starts_with("Lookout ") && *tn != "Lookout jam");
+                delete_clips(&d, &ours.map(|(t, _)| (t, i)).collect::<Vec<_>>());
                 let _ = d.send("/live/scene/set/name", &[Arg::Int(i as i32), Arg::Str(String::new())]);
                 sess.sections.retain(|x| x.0 != i);
             }
@@ -2911,7 +3002,7 @@ pub fn arrange(sess: &mut Session, play: bool) -> anyhow::Result<String> {
             let d = Daw::connect()?;
             for part in out {
                 if let Ok(Some(t)) = find_track(&d, &format!("Lookout {part}")) {
-                    delete_clip(&d, t, *slot);
+                    delete_clips(&d, &[(t, *slot)]);
                 }
             }
         }

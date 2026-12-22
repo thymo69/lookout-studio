@@ -130,6 +130,36 @@ pub fn decode(d: &[u8]) -> Option<(String, Vec<Arg>)> {
 /// How long to wait for Live when it was there a moment ago.
 const BUSY: Duration = Duration::from_secs(45);
 
+/// The most to put on the wire before waiting for Live to catch up: well under the 64 KB a socket
+/// holds, past which messages are lost without a word.
+const FLIGHT: usize = 24_000;
+
+/// Messages to send together (see `Daw::run`), in order.
+#[derive(Default)]
+pub struct Batch {
+    msgs: Vec<(String, Vec<Arg>, bool)>,
+    asks: usize,
+}
+
+impl Batch {
+    /// Something Live gives no reply to.
+    pub fn tell(&mut self, addr: &str, args: Vec<Arg>) {
+        self.msgs.push((addr.into(), args, false));
+    }
+    /// Something Live replies to; returns where its reply will be in what `run` gives back.
+    pub fn ask(&mut self, addr: &str, args: Vec<Arg>) -> usize {
+        self.msgs.push((addr.into(), args, true));
+        self.asks += 1;
+        self.asks - 1
+    }
+}
+
+/// Whether `reply` can be the answer to a question with these arguments: a getter repeats the
+/// track, clip or device it was asked about.
+fn answers(addr: &str, args: &[Arg], reply: &[Arg]) -> bool {
+    !addr.contains("/get/") || args.iter().take(2).zip(reply).all(|(a, r)| !matches!((a, r), (Arg::Int(x), Arg::Int(y)) if x != y))
+}
+
 /// A connection to the DAW's remote script.
 pub struct Daw {
     out: UdpSocket,
@@ -208,8 +238,84 @@ impl Daw {
                 }
             }
         }
-        anyhow::bail!("no reply from Live for {addr}: is Live open with the AbletonOSC control surface on?")
+        Err(no_reply(addr))
     }
+
+    /// Send a whole batch and give back the replies to its questions, in order. AbletonOSC looks
+    /// at its messages ten times a second and handles everything there is, so a hundred questions
+    /// together take no longer than one.
+    pub fn run(&self, batch: Batch) -> Vec<anyhow::Result<Vec<Arg>>> {
+        let mut out = Vec::with_capacity(batch.asks);
+        let mut at = 0;
+        while at < batch.msgs.len() {
+            let (mut end, mut size) = (at, 0);
+            while end < batch.msgs.len() {
+                size += encode(&batch.msgs[end].0, &batch.msgs[end].1).len();
+                if end > at && size > FLIGHT {
+                    break;
+                }
+                end += 1;
+            }
+            out.extend(self.flight(&batch.msgs[at..end]));
+            at = end;
+        }
+        out
+    }
+
+    fn flight(&self, msgs: &[(String, Vec<Arg>, bool)]) -> Vec<anyhow::Result<Vec<Arg>>> {
+        // asked last: once this is answered, whatever has no reply yet won't get one
+        const LAST: &str = "/live/application/get/version";
+        let asks: Vec<&(String, Vec<Arg>, bool)> = msgs.iter().filter(|m| m.2).collect();
+        let mut got: Vec<Option<anyhow::Result<Vec<Arg>>>> = asks.iter().map(|_| None).collect();
+        let Some(r) = &self.replies else {
+            return asks.iter().map(|_| Err(anyhow::anyhow!("another program is holding the reply port {REPLY_PORT}"))).collect();
+        };
+        let mut buf = [0u8; 65536];
+        let _ = r.set_nonblocking(true);
+        while r.recv(&mut buf).is_ok() {}
+        let _ = r.set_nonblocking(false);
+        for (addr, args, _) in msgs {
+            if let Err(e) = self.send(addr, args) {
+                return asks.iter().map(|_| Err(anyhow::anyhow!("{e}"))).collect();
+            }
+        }
+        let _ = self.send(LAST, &[]);
+        // the replies come in the order asked, so a question passed over was refused, and the
+        // refusal's words came just before
+        let mut refused: Vec<String> = Vec::new();
+        let mut until = Instant::now() + if self.answered.get() { BUSY } else { Duration::from_millis(1500) };
+        while Instant::now() < until {
+            let Ok(n) = r.recv(&mut buf) else { continue };
+            let Some((a, v)) = decode(&buf[..n]) else { continue };
+            if !self.answered.replace(true) {
+                until = Instant::now() + BUSY;
+            }
+            if a == "/live/error" {
+                refused.push(v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "));
+                continue;
+            }
+            match (0..asks.len()).find(|i| got[*i].is_none() && asks[*i].0 == a && answers(&a, &asks[*i].1, &v)) {
+                Some(i) => {
+                    for (j, g) in got.iter_mut().enumerate().take(i).filter(|(_, g)| g.is_none()) {
+                        *g = Some(Err(anyhow::anyhow!("Live: {}", if refused.is_empty() { format!("no answer to {}", asks[j].0) } else { refused.remove(0) })));
+                    }
+                    got[i] = Some(Ok(v));
+                    // all there: only the last one is still to come, and it is right behind
+                    if got.iter().all(|g| g.is_some()) {
+                        until = until.min(Instant::now() + Duration::from_millis(300));
+                    }
+                }
+                None if a == LAST => break,
+                None => {}
+            }
+        }
+        let mut refused = refused.into_iter();
+        got.into_iter().enumerate().map(|(i, g)| g.unwrap_or_else(|| Err(refused.next().map(|e| anyhow::anyhow!("Live: {e}")).unwrap_or_else(|| no_reply(&asks[i].0))))).collect()
+    }
+}
+
+fn no_reply(addr: &str) -> anyhow::Error {
+    anyhow::anyhow!("no reply from Live for {addr}: is Live open with the AbletonOSC control surface on?")
 }
 
 #[cfg(test)]
@@ -222,6 +328,52 @@ mod tests {
         let b = encode("/live/clip/add/notes", &args);
         assert_eq!(b.len() % 4, 0);
         assert_eq!(decode(&b), Some(("/live/clip/add/notes".to_string(), args)));
+    }
+
+    /// A Live that handles whatever has arrived every 20 ms and refuses track 9.
+    fn batch_against(lose: Option<i32>) -> Vec<Result<i32, String>> {
+        let live = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let replies = UdpSocket::bind("127.0.0.1:0").unwrap();
+        replies.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let out = UdpSocket::bind("127.0.0.1:0").unwrap();
+        out.connect(live.local_addr().unwrap()).unwrap();
+        let to = replies.local_addr().unwrap();
+        live.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(20));
+                while let Ok(n) = live.recv(&mut buf) {
+                    let (a, v) = decode(&buf[..n]).unwrap();
+                    let r = match v.first() {
+                        _ if a.contains("/set/") => continue,
+                        Some(Arg::Int(9)) => encode("/live/error", &[Arg::Str("Index out of range".into())]),
+                        Some(Arg::Int(i)) if Some(*i) == lose => continue,
+                        Some(Arg::Int(i)) => encode(&a, &[Arg::Int(*i), Arg::Int(i * 10)]),
+                        _ => encode(&a, &[Arg::Int(12)]),
+                    };
+                    live.send_to(&r, to).unwrap();
+                }
+            }
+        });
+        let d = Daw { out, replies: Some(replies), answered: Default::default() };
+        let mut b = Batch::default();
+        for i in [1, 9, 3, 4, 9] {
+            b.tell("/live/track/set/volume", vec![Arg::Int(i)]);
+            b.ask("/live/track/get/volume", vec![Arg::Int(i)]);
+        }
+        d.run(b).into_iter().map(|r| r.map(|v| v[1].as_i32().unwrap()).map_err(|e| e.to_string())).collect()
+    }
+
+    #[test]
+    fn a_batch_matches_replies_to_questions() {
+        let no = || Err("Live: Index out of range".to_string());
+        let t = Instant::now();
+        assert_eq!(batch_against(None), vec![Ok(10), no(), Ok(30), Ok(40), no()]);
+        // a lost message fails that question alone, without a long wait
+        let r = batch_against(Some(3));
+        assert!(r[0] == Ok(10) && r[1] == no() && r[2].is_err() && r[3] == Ok(40) && r[4] == no(), "{r:?}");
+        assert!(t.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

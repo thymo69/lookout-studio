@@ -5,7 +5,7 @@
 //! goes with the clip onto the arrangement). Curves move around the knob's own setting, never
 //! far: the preset's sound stays, it just lives.
 
-use crate::osc::{Arg, Daw};
+use crate::osc::{Arg, Batch, Daw};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -45,43 +45,53 @@ pub struct Knob {
     pub role: Role,
 }
 
-/// The knobs on a track worth moving: at most one per role (the first found, instrument first).
-pub fn knobs(d: &Daw, track: usize) -> Vec<Knob> {
-    let t = Arg::Int(track as i32);
-    let devs: Vec<String> = d.query("/live/track/get/devices/name", &[t.clone()]).map(|v| v.iter().skip(1).filter_map(|a| a.as_str().map(String::from)).collect()).unwrap_or_default();
+/// The knobs worth moving on each of these tracks (index, its devices): at most one per role (the
+/// first found, instrument first).
+pub fn knobs(d: &Daw, tracks: &[(usize, Vec<String>)]) -> Vec<Vec<Knob>> {
     // a song asks for the same track once a section: the answer keeps for a minute while the
     // devices stay the same (reading it again would also catch knobs mid-automation)
     type Seen = std::collections::HashMap<usize, (std::time::Instant, Vec<String>, Vec<Knob>)>;
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
-    if let Some((_, _, k)) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&track)).filter(|x| x.0.elapsed().as_secs() < 60 && x.1 == devs) {
-        return k.clone();
-    }
-    let names = devs.len();
-    let mut out: Vec<Knob> = Vec::new();
-    for dev in 0..names {
-        let a = [t.clone(), Arg::Int(dev as i32)];
-        let Ok(pn) = d.query("/live/device/get/parameters/name", &a) else { continue };
-        let pv = d.query("/live/device/get/parameters/value", &a).unwrap_or_default();
-        let lo = d.query("/live/device/get/parameters/min", &a).unwrap_or_default();
-        let hi = d.query("/live/device/get/parameters/max", &a).unwrap_or_default();
-        for (i, n) in pn.iter().skip(2).enumerate() {
-            let Some(name) = n.as_str() else { continue };
-            let Some(role) = role_of(name) else { continue };
-            if out.iter().any(|k| k.role == role) {
-                continue;
+    let mut seen = SEEN.lock().unwrap();
+    let seen = seen.get_or_insert_with(Default::default);
+    seen.retain(|_, x| x.0.elapsed().as_secs() < 60);
+    let new: Vec<&(usize, Vec<String>)> = tracks.iter().filter(|(t, devs)| seen.get(t).is_none_or(|x| x.1 != *devs)).collect();
+    let mut b = Batch::default();
+    for (t, devs) in &new {
+        for dev in 0..devs.len() {
+            for what in ["name", "value", "min", "max"] {
+                b.ask(&format!("/live/device/get/parameters/{what}"), vec![Arg::Int(*t as i32), Arg::Int(dev as i32)]);
             }
-            let f = |v: &Vec<Arg>| v.get(i + 2).and_then(|a| a.as_f32());
-            let (Some(v), Some(l), Some(h)) = (f(&pv), f(&lo), f(&hi)) else { continue };
-            if h <= l {
-                continue;
-            }
-            out.push(Knob { device: dev, param: i, name: name.to_string(), at: ((v - l) / (h - l)).clamp(0.0, 1.0), role });
         }
     }
-    if !out.is_empty() {
-        SEEN.lock().unwrap().get_or_insert_with(Default::default).insert(track, (std::time::Instant::now(), devs, out.clone()));
+    let mut replies = if new.is_empty() { Vec::new() } else { d.run(b) }.into_iter();
+    for (t, devs) in new {
+        let mut out: Vec<Knob> = Vec::new();
+        let mut whole = true;
+        for dev in 0..devs.len() {
+            let [pn, pv, lo, hi] = [(); 4].map(|_| replies.next().and_then(|r| r.ok()).unwrap_or_default());
+            whole &= [&pn, &pv, &lo, &hi].iter().all(|v| !v.is_empty());
+            for (i, n) in pn.iter().skip(2).enumerate() {
+                let Some(name) = n.as_str() else { continue };
+                let Some(role) = role_of(name) else { continue };
+                if out.iter().any(|k| k.role == role) {
+                    continue;
+                }
+                let f = |v: &Vec<Arg>| v.get(i + 2).and_then(|a| a.as_f32());
+                let (Some(v), Some(l), Some(h)) = (f(&pv), f(&lo), f(&hi)) else { continue };
+                if h <= l {
+                    continue;
+                }
+                out.push(Knob { device: dev, param: i, name: name.to_string(), at: ((v - l) / (h - l)).clamp(0.0, 1.0), role });
+            }
+        }
+        // (an answer with holes in it is used now but asked again next time)
+        let when = if whole { Some(std::time::Instant::now()) } else { std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60)) };
+        if let Some(when) = when {
+            seen.insert(*t, (when, devs.clone(), out));
+        }
     }
-    out
+    tracks.iter().map(|(t, _)| seen.get(t).map(|x| x.2.clone()).unwrap_or_default()).collect()
 }
 
 fn ramp(a: f32, b: f32, x: f32) -> f32 {
@@ -156,24 +166,20 @@ pub fn curve(role: Role, kind: &str, part: &str, beats: f32, at: f32, seed: u64)
     pts
 }
 
-/// Move the knobs on a part's clip for its section. Returns what moved ("Filter Cutoff opens").
-pub fn automate(d: &Daw, track: usize, slot: usize, part: &str, kind: &str, beats: f32, seed: u64) -> Vec<String> {
-    let mut done = Vec::new();
-    for k in knobs(d, track) {
+/// What moves the knobs on a part's clip for its section: the arguments of each
+/// `/live/clip/automate`, and what it moves ("filter cutoff (bright)").
+pub fn moves(knobs: &[Knob], track: usize, slot: usize, part: &str, kind: &str, beats: f32, seed: u64) -> Vec<(Vec<Arg>, String)> {
+    let mut out = Vec::new();
+    for k in knobs {
         let pts = curve(k.role, kind, part, beats, k.at, seed ^ (k.param as u64 * 131));
         if pts.len() < 2 {
             continue;
         }
         let mut args = vec![Arg::Int(track as i32), Arg::Int(slot as i32), Arg::Int(k.device as i32), Arg::Int(k.param as i32)];
-        for (t, v) in &pts {
-            args.push(Arg::Float(*t));
-            args.push(Arg::Float(*v));
-        }
-        if d.query("/live/clip/automate", &args).is_ok() {
-            done.push(format!("{} ({:?})", k.name, k.role).to_lowercase());
-        }
+        args.extend(pts.iter().flat_map(|(t, v)| [Arg::Float(*t), Arg::Float(*v)]));
+        out.push((args, format!("{} ({:?})", k.name, k.role).to_lowercase()));
     }
-    done
+    out
 }
 
 #[cfg(test)]
