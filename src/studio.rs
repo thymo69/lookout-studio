@@ -31,6 +31,20 @@ pub enum Intent {
     Jam(String),
     /// stop Live and anything Lookout is doing
     Stop,
+    /// play every sound once and measure it (how many at most)
+    LearnSounds(usize),
+    /// two takes to choose between: of a request, or of the last one on other instruments
+    Versions(String),
+    /// hear version A (0) or B (1), or choose it
+    Version { which: usize, choose: bool },
+    /// "I love this", "I hate the bass"
+    Thumb { up: bool, part: Option<&'static str> },
+    /// what your taste looks like, or start it over
+    Taste { reset: bool },
+    /// a question about the open song
+    Teach(String),
+    /// listen to a song for how it works (a file, or what's playing)
+    Study(Option<String>),
     /// memory: remember this, forget that, what do you remember (about …)
     Remember(String),
     Forget(String),
@@ -55,6 +69,9 @@ pub const HELP: &str = "say it in plain words:\n\
   remember I like late snares · what have you learned · forget the cowbell\n\
   make a song (whole song as Session View scenes) · turn it into a song · play the song\n\
   put it on the timeline · check the mix · fix the mix\n\
+  give me two versions · pick B · I love this · I hate the bass · what's my taste\n\
+  why does this chord work · explain the bass · what scale is this\n\
+  study C:\\music\\song.mp3 · make a song like the reference · learn the sounds\n\
   listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
   build on what I'm playing · jam with me · stop jamming · what note is this · stop";
 
@@ -98,6 +115,11 @@ pub fn route(q: &str, has_session: bool) -> Intent {
             "listen" | "loop" => Intent::FromLoop(rest.to_string()),
             "jam" => Intent::Jam(rest.to_string()),
             "stop" => Intent::Stop,
+            "versions" | "ab" => Intent::Versions(orig_rest),
+            "taste" => Intent::Taste { reset: rest == "reset" },
+            "why" | "teach" | "explain" => Intent::Teach(orig_rest),
+            "study" => Intent::Study(Some(orig_rest.trim_matches('"').to_string()).filter(|r| r.contains('.'))),
+            "sounds" => Intent::LearnSounds(rest.parse().unwrap_or(usize::MAX)),
             "remember" => Intent::Remember(orig_rest),
             "forget" => Intent::Forget(orig_rest),
             "memory" | "recall" | "learned" => Intent::Recall(orig_rest),
@@ -116,6 +138,33 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     }
     if l == "help" || has(&["what can you do", "what can i say", "how do i use"]) {
         return Intent::Help;
+    }
+    // two versions waiting: "b", "pick a", "the other one"
+    if let Some(v) = crate::taste::Versions::load() {
+        if let Some((which, choose)) = crate::taste::versions_words(&l, v.showing) {
+            return Intent::Version { which, choose };
+        }
+    }
+    if has(&["two versions", "2 versions", "two takes", "a and b version", "a/b"]) {
+        return Intent::Versions(q.to_string());
+    }
+    if has(&["my taste"]) && l.split_whitespace().count() <= 8 {
+        return Intent::Taste { reset: has(&["reset", "forget", "clear", "start over"]) };
+    }
+    if has(&["learn the sounds", "learn my sounds", "learn your sounds", "measure the sounds", "listen to the sounds", "listen to every sound", "learn all the sounds"]) {
+        let n = l.split(|c: char| !c.is_ascii_digit()).find_map(|w| w.parse().ok()).unwrap_or(usize::MAX);
+        return Intent::LearnSounds(n);
+    }
+    if let Some(what) = crate::reference::asked(q) {
+        return Intent::Study(what);
+    }
+    if has_session {
+        if let Some((up, part)) = crate::taste::thumb_words(&l) {
+            return Intent::Thumb { up, part };
+        }
+        if crate::teach::asks(&l) {
+            return Intent::Teach(q.to_string());
+        }
     }
     // memory
     if has(&["what do you remember", "what have you learned", "what have you learnt", "what did you learn", "what do you know about me"]) {
@@ -222,6 +271,14 @@ struct Take {
 /// Compose a take: what the words say, then fresh randomness (and the sky) for everything they
 /// leave open, rolled again while it's too much like a recent take.
 fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fingerprint]) -> Take {
+    // of a few takes, the one nearest your taste
+    let taste = crate::taste::load();
+    crate::taste::best(&taste, &mut theory::Rand(theory::fresh()), || take(req, song, sky_now, recent), |t| crate::taste::features(&t.spec, &t.sounds, None))
+}
+
+fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fingerprint]) -> Take {
+    // a song you had it study, if the words mean one
+    let like = crate::reference::named_in(req, &crate::reference::all());
     let low = req.to_lowercase();
     let bpm = producer::bpm_bars_in(req).0;
     let styled = crate::lingo::names_a_style(req, bpm);
@@ -236,6 +293,8 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
         // nothing in the words names a style: any of them
         let (mut spec, gn) = if styled {
             (producer::parse_request(req), crate::lingo::genre(req))
+        } else if let Some(k) = &like {
+            (producer::parse_as(req, k.style, None), None)
         } else {
             let (st, gn) = crate::lingo::pick_any(r.next(), r.next());
             (producer::parse_as(req, st, gn), gn)
@@ -245,7 +304,14 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
         let form = theory::roll_frame(&mut spec, given, song, gn, &mut r);
         let kinds = |s: &producer::Spec| s.form.iter().map(|x| x.kind.clone()).collect::<Vec<_>>();
         let rolled = kinds(&spec);
-        let brief = crate::brief::read(req, &mut spec);
+        let mut brief = crate::brief::read(req, &mut spec);
+        if let Some(k) = &like {
+            let own_form = kinds(&spec) != rolled;
+            k.lean(&mut spec, given, song, own_form);
+            // the words named no style, so the study's stands, not the sky's
+            brief.heard.retain(|h| !h.contains("the sky picked"));
+            brief.heard.insert(0, format!("in the manner of {}", k.describe().replace("\n  ", "; ")));
+        }
         // a form written in the words isn't the one rolled: don't call it that
         let form = if kinds(&spec) == rolled { form } else { String::new() };
         if !song {
@@ -257,6 +323,9 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
         // the words win over habits
         sounds.extend(brief.sounds.clone());
         theory::roll_music(&mut spec, req, form, gn, &sounds, &used, &mut r);
+        if let Some(k) = &like {
+            k.feel(&mut spec);
+        }
         let print = theory::fingerprint(&spec);
         (Take { spec, sounds, brief, leaned, sky, print: print.clone() }, print)
     });
@@ -289,6 +358,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             memory::note_made("beat", &sess.spec, &req);
             producer::build(&sess, true, true).map(|r| {
                 sess.save();
+                crate::ears::follow(&sess, crate::tray::tell);
                 r
             })
         }
@@ -301,9 +371,11 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             }
             // a lesson for next time (applied once you've done the same thing about twice)
             memory::learn_change(&before, &sess, &req);
+            learn_swaps(&before, &sess);
             say(format!("changing: {}", did.join(", ")));
             producer::apply_change(&before, &mut sess, true).map(|r| {
                 sess.save();
+                crate::ears::follow(&sess, crate::tray::tell);
                 format!("{}\n{r}", did.join(", "))
             })
         }
@@ -334,6 +406,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             let timeline = !req.to_lowercase().contains("session");
             producer::session_song(&mut sess, true, timeline).map(|r| {
                 sess.save();
+                crate::ears::follow(&sess, crate::tray::tell);
                 r
             })
         }
@@ -369,6 +442,36 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             })
         }
         Intent::Jam(a) => return Some(crate::jam::command(&a)),
+        Intent::LearnSounds(n) => crate::ears::audition(n, say),
+        Intent::Versions(req) => versions(&req, say),
+        Intent::Version { which, choose } => version(which, choose),
+        Intent::Thumb { up, part } => {
+            let Some(sess) = Session::load() else { return Some(no_sketch()) };
+            let mut t = crate::taste::load();
+            t.thumb(&crate::taste::features(&sess.spec, &sess.sounds, part), up);
+            t.save().map(|_| {
+                let what = part.map(|p| format!("the {p}")).unwrap_or("this".into());
+                let next = part.filter(|_| !up).and_then(|p| theory::another_sound(&sess.spec, p).map(|s| format!(". Another one: \"swap the {p} for {}\"", s.split_once(':').map(|x| x.1).unwrap_or(&s).to_lowercase()))).unwrap_or_default();
+                format!("noted: you {} {what}{next}", if up { "like" } else { "don't like" })
+            })
+        }
+        Intent::Taste { reset } => {
+            if reset {
+                crate::taste::Taste::default().save().map(|_| "your taste starts over".to_string())
+            } else {
+                Ok(crate::taste::load().describe())
+            }
+        }
+        Intent::Teach(q) => {
+            let Some(sess) = Session::load() else { return Some(no_sketch()) };
+            // "this chord" is the one playing, if it's playing
+            let at = crate::osc::Daw::connect().ok().and_then(|d| {
+                let on = d.query("/live/song/get/is_playing", &[]).ok()?.first()?.as_i32()? != 0;
+                d.query("/live/song/get/current_song_time", &[]).ok()?.first()?.as_f32().filter(|_| on)
+            });
+            Ok(crate::teach::answer(&q, &sess, at))
+        }
+        Intent::Study(what) => study(what, say),
         Intent::Remember(what) => {
             if what.trim().is_empty() {
                 return Some("remember what? e.g. \"remember I like my snares a little late\"".into());
@@ -394,6 +497,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             }
         }),
         Intent::Stop => {
+            crate::ears::stop();
             crate::jam::set_on(false);
             producer::stop_song();
             if let Ok(d) = crate::osc::Daw::connect() {
@@ -412,6 +516,116 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         Intent::Tuner | Intent::Do(_) | Intent::Voice(_) | Intent::Watch(_) | Intent::Chat(_) => return None,
     };
     Some(r.unwrap_or_else(|e| e.to_string()))
+}
+
+/// A sound swapped for another is a choice between the two.
+fn learn_swaps(before: &Session, after: &Session) {
+    let mut t = crate::taste::load();
+    let mut any = false;
+    for part in ["drums", "bass", "chords", "lead"] {
+        if after.sounds.get(part).is_some_and(|s| before.sounds.get(part) != Some(s)) {
+            t.prefer(&crate::taste::features(&after.spec, &after.sounds, Some(part)), &crate::taste::features(&before.spec, &before.sounds, Some(part)));
+            any = true;
+        }
+    }
+    if any {
+        let _ = t.save();
+    }
+}
+
+/// Two takes to choose between. With a new request ("two versions of a house beat"), two
+/// different beats; else the open one on two different bands.
+fn versions(req: &str, say: &dyn Fn(String)) -> anyhow::Result<String> {
+    use crate::taste::Versions;
+    let low = req.to_lowercase();
+    let new = low.contains("beat") || crate::lingo::names_a_style(req, producer::bpm_bars_in(req).0);
+    let this = [" this", " it", " the song", " the beat"].iter().any(|w| low.contains(w));
+    let v = match Session::load().filter(|s| s.spec.roll.is_some() && (this || !new)) {
+        Some(a) => {
+            let mut b = a.clone();
+            theory::other_band(&mut b.spec, &b.sounds.clone(), &mut theory::Rand(theory::fresh()));
+            // so the next take knows this band is Lookout's, not one you put there
+            theory::remember(&theory::fingerprint(&b.spec));
+            let v = Versions { takes: [a, b], showing: 1, same_music: true };
+            say("the same music on another band: switching to it".into());
+            producer::apply_change(&v.takes[0].clone(), &mut v.takes[1].clone(), true)?;
+            v
+        }
+        None => {
+            let sky = crate::sky::now();
+            let mut recent = theory::recent();
+            let mut make = || {
+                let t = compose(req, false, &sky, &recent);
+                theory::remember(&t.print);
+                recent.push(t.print);
+                let mut s = Session::new(t.spec, 0);
+                s.sounds = t.sounds;
+                s
+            };
+            let v = Versions { takes: [make(), make()], showing: 0, same_music: false };
+            say("writing two beats: A first".into());
+            producer::stop_song();
+            producer::build(&v.takes[0], true, true)?;
+            v
+        }
+    };
+    v.takes[v.showing].save();
+    v.save()?;
+    Ok(format!("{}\n{}\nplaying {}. Say \"{}\" to hear the other, then \"pick A\" or \"pick B\"", v.line(0), v.line(1), ["A", "B"][v.showing], ["b", "a"][v.showing]))
+}
+
+/// Switch to one of the two, or choose it.
+fn version(which: usize, choose: bool) -> anyhow::Result<String> {
+    use crate::taste::Versions;
+    let Some(mut v) = Versions::load() else { anyhow::bail!("there's nothing to choose between: say \"give me two versions\"") };
+    // the one showing may have been changed since
+    if let Some(s) = Session::load().filter(|s| s.spec.seed == v.takes[v.showing].spec.seed) {
+        v.takes[v.showing] = s;
+    }
+    if v.showing != which {
+        let mut to = v.takes[which].clone();
+        if v.same_music {
+            producer::apply_change(&v.takes[v.showing], &mut to, true)?;
+        } else {
+            producer::build(&to, true, true)?;
+        }
+        to.save();
+        v.takes[which] = to;
+        v.showing = which;
+    }
+    let name = ["A", "B"][which];
+    if !choose {
+        v.save()?;
+        return Ok(format!("playing {}\nsay \"{}\" for the other, or \"pick {name}\"", v.line(which), ["b", "a"][which]));
+    }
+    let mut t = crate::taste::load();
+    v.chose(which, &mut t);
+    t.save()?;
+    Versions::clear();
+    crate::ears::follow(&v.takes[which], crate::tray::tell);
+    Ok(format!("{name} it is. That's {} choice{} I've learned from (\"what's my taste\" shows them)", t.choices, if t.choices == 1 { "" } else { "s" }))
+}
+
+/// Listen to a song for how it works and keep that.
+fn study(what: Option<String>, say: &dyn Fn(String)) -> anyhow::Result<String> {
+    let clip = match &what {
+        Some(f) => {
+            say(format!("studying {f}"));
+            noisenerd::audio::load_file(std::path::Path::new(f))?
+        }
+        None => {
+            let secs = recreate::default_secs();
+            say(format!("listening to what's playing for {secs:.0} s"));
+            recreate::record(&crate::ears::device(), secs)?
+        }
+    };
+    anyhow::ensure!(clip.samples.iter().any(|v| v.abs() > 1e-3), "heard only silence: is the song playing through the default output?");
+    let mut s = crate::reference::study(&clip, what.is_some())?;
+    if what.is_none() {
+        s.name = "what was playing".into();
+    }
+    crate::reference::keep(&s)?;
+    Ok(format!("{}{}\nSay \"make a song like {}\": it borrows the feel, never the tune", s.describe(), if s.form.is_empty() { "\n  (only part of it was heard, so not its shape: study the file for that)" } else { "" }, if what.is_none() { "the reference".into() } else { s.name.to_lowercase() }))
 }
 
 #[cfg(test)]

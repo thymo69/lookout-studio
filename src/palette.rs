@@ -201,6 +201,20 @@ pub fn traits(name: &str, family: Family) -> Traits {
     Traits { light, force, real, retro, worn, hold }
 }
 
+/// Every sound, the families taking turns, so listening to part of the list covers them all.
+pub fn by_turns() -> Vec<(&'static str, Family)> {
+    let longest = LIBRARY.iter().map(|x| x.1.len()).max().unwrap_or(0);
+    let mut out: Vec<(&'static str, Family)> = Vec::new();
+    for i in 0..longest {
+        for (f, ns) in LIBRARY {
+            if let Some(n) = ns.get(i).filter(|n| !out.iter().any(|o| o.0 == **n)) {
+                out.push((n, *f));
+            }
+        }
+    }
+    out
+}
+
 pub fn family(name: &str) -> Option<Family> {
     LIBRARY.iter().find(|(_, ns)| ns.iter().any(|n| n.eq_ignore_ascii_case(name))).map(|x| x.0)
 }
@@ -223,6 +237,10 @@ pub struct Ask<'a> {
     pub genre: &'a [&'a str],
     /// names used in recent takes
     pub used: &'a [String],
+    /// what the sounds measured like
+    pub ears: &'a crate::ears::Ears,
+    /// what you have liked
+    pub taste: &'a crate::taste::Taste,
 }
 
 /// Every sound with its traits, read once.
@@ -303,7 +321,8 @@ pub fn choose(part: &str, a: &Ask, known: &[&str], band: &[(&str, String)], r: &
     let band: Vec<(&str, Family, Traits, String)> = band.iter().filter_map(|(p, s)| family(s).map(|f| (*p, f, traits(s, f), s.clone()))).collect();
     let mut all: Vec<(f32, &'static str)> = library()
         .iter()
-        .map(|&(n, f, t)| (fit(n, f, t, part, a, real_genre, &band) + if known.contains(&n) { head } else { 0.0 } + r.unit() * 2.0, n))
+        .filter_map(|&(n, f, t)| a.ears.judge(n, f, t).map(|t| (n, f, t)))
+        .map(|(n, f, t)| (fit(n, f, t, part, a, real_genre, &band) + a.taste.sound(part, n, f, t) + if known.contains(&n) { head } else { 0.0 } + r.unit() * 2.0, n))
         .filter(|x| x.0 > f32::MIN / 2.0)
         .collect();
     all.sort_by(|x, y| y.0.total_cmp(&x.0));
@@ -387,7 +406,8 @@ mod tests {
     use super::*;
 
     fn ask(style: Style) -> Ask<'static> {
-        Ask { style, dark: 0, energy: 0, wabi: false, stabs: false, genre: &[], used: &[] }
+        static NONE: std::sync::LazyLock<(crate::ears::Ears, crate::taste::Taste)> = std::sync::LazyLock::new(Default::default);
+        Ask { style, dark: 0, energy: 0, wabi: false, stabs: false, genre: &[], used: &[], ears: &NONE.0, taste: &NONE.1 }
     }
 
     /// The traits of 200 picks.

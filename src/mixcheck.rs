@@ -39,7 +39,9 @@ fn target(part: &str) -> f32 {
     }
 }
 
-fn record(device: &str, secs: f32, mut poll: impl FnMut()) -> anyhow::Result<(Vec<f32>, f32)> {
+/// Record what an output plays for `secs`, or until `poll` (called about eight times a second)
+/// returns false.
+pub fn record(device: &str, secs: f32, mut poll: impl FnMut() -> bool) -> anyhow::Result<(Vec<f32>, f32)> {
     use cpal::traits::{DeviceTrait, StreamTrait};
     let dev = crate::alerts::find_output(device)?;
     let cfg = dev.default_output_config()?;
@@ -71,7 +73,9 @@ fn record(device: &str, secs: f32, mut poll: impl FnMut()) -> anyhow::Result<(Ve
     stream.play()?;
     let start = Instant::now();
     while start.elapsed().as_secs_f32() < secs {
-        poll();
+        if !poll() {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(120));
     }
     drop(stream);
@@ -259,6 +263,7 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
                     }
                 }
             }
+            true
         })?;
         let mut h = analyse(&x, sr);
         h.levels = tracks.iter().zip(&sums).map(|((p, _), (s, n, _))| (p.clone(), s / (*n).max(1) as f32)).collect();
@@ -317,7 +322,18 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
     }
     if by_part {
         match part_check(&d, sess, device, &tracks) {
-            Ok(lines) => report.extend(lines),
+            Ok((lines, heard)) => {
+                report.extend(lines);
+                for (p, dv, why) in low_end(&heard).into_iter().filter(|_| fix) {
+                    let m = sess.mix.entry(p.clone()).or_insert([0.0; 3]);
+                    m[0] = (m[0] + dv).clamp(-0.4, 0.3);
+                    if let Some((_, t)) = tracks.iter().find(|x| x.0 == p) {
+                        d.send("/live/track/set/volume", &[Arg::Int(*t as i32), Arg::Float((base_mix(sess.spec.style, &p)[0] + m[0]).clamp(0.0, 1.0))])?;
+                    }
+                    report.push(format!("  {p} down a little: {why}"));
+                    sess.save();
+                }
+            }
             Err(e) => report.push(format!("part by part: {e}")),
         }
     }
@@ -386,7 +402,7 @@ pub fn part_notes(heard: &[PartHeard], key: &str, swap: &dyn Fn(&str) -> Option<
 }
 
 /// Solo each Lookout part for a few seconds and listen to it alone. Solo states are put back.
-fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)]) -> anyhow::Result<Vec<String>> {
+fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)]) -> anyhow::Result<(Vec<String>, Vec<PartHeard>)> {
     let names = crate::producer::track_names(d)?;
     let before: Vec<i32> = (0..names.len()).map(|i| d.query("/live/track/get/solo", &[Arg::Int(i as i32)]).ok().and_then(|v| v.get(1).and_then(|a| a.as_i32())).unwrap_or(0)).collect();
     let solo = |t: usize, on: bool| d.send("/live/track/set/solo", &[Arg::Int(t as i32), Arg::Int(on as i32)]);
@@ -411,6 +427,7 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
                 msum += l;
                 mn += 1;
             }
+            true
         }) {
             Ok((x, sr)) => {
                 let h = analyse(&x, sr);
@@ -443,7 +460,22 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
     };
     let mut lines = vec![format!("part by part ({secs:.0} s each, soloed):")];
     lines.extend(part_notes(&heard, &sess.spec.key_name(), &swap));
-    Ok(lines)
+    Ok((lines, heard))
+}
+
+/// What hearing the parts alone says about the low end: faders to move.
+pub fn low_end(heard: &[PartHeard]) -> Vec<(String, f32, &'static str)> {
+    let low = |p: &str| heard.iter().find(|h| h.part == p && h.meter >= 0.02).map(|h| h.low);
+    let mut out = Vec::new();
+    let Some(b) = low("bass") else { return out };
+    if let Some(k) = low("drums").filter(|k| *k > 0.0 && b > 4.0 * k) {
+        let _ = k;
+        out.push(("bass".to_string(), -0.05, "it buries the kick"));
+    }
+    if low("chords").is_some_and(|c| c > 0.5 * b) {
+        out.push(("chords".to_string(), -0.05, "it crowds the bass"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -517,5 +549,9 @@ mod tests {
         assert!(all.contains("bass: 90% in F minor ✓"));
         assert!(all.contains("the kick is 5.0x the bass"));
         assert!(all.contains("chords reach down"));
+        // and what it does about it
+        let moved = low_end(&heard);
+        assert_eq!(moved.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["chords"]);
+        assert_eq!(low_end(&[ph("drums", 0.0, 0.1), ph("bass", 0.9, 1.0)])[0].0, "bass");
     }
 }

@@ -6,7 +6,9 @@ plays the same song twice. Everything local and free.
 ## Where it stands
 
 It writes songs from words (modes, progressions, drum patterns, forms, over 90 genres), edits them in place and
-avoids repeating recent takes. It does not hear its own result, and nobody has checked the music by ear.
+avoids repeating recent takes. It listens back, learns from what you pick, explains the open song and
+studies references (steps 1, 2, 6 and 7 below), tested against a stand-in for Live, not yet in Live itself.
+Nobody has checked the music by ear.
 
 ## Done now: choosing instruments
 
@@ -26,7 +28,7 @@ one key (they used to get full chords on top of chords).
 "use surge xt for the lead" asks for a plugin; "use my felt piano for the chords" asks for a preset
 saved in the User Library.
 
-Limits: character is read from preset names, not sound. The ranges are general knowledge.
+Limits: until "learn the sounds" has run, character is read from preset names, not sound. The ranges are general knowledge.
 Plugins open on their default patch, since Live's browser does not list VST3 presets. The
 way round is to save a favourite patch as an Instrument Rack in the User Library and ask for "my ...".
 
@@ -40,7 +42,7 @@ project on 2026-12-21 unless marked.
 | Surge XT 1.4.0 | almost any synth part; the first one to get | GPL-3.0 |
 | Dexed 1.1.1 | FM: 80s electric pianos, bells, basses (loads DX7 patches) | GPL-3.0 |
 | sfizz 1.2.3 + VSCO 2 Community Edition | real orchestra: strings, winds, brass | BSD-2-Clause + CC0 |
-| Odin 2 2.4.2 | thick analog-style leads and pads | listed as open source; check the licence file |
+| Odin 2 2.4.2 | thick analog-style leads and pads | GPL-3.0 |
 | Six Sines 1.2.1 | modern FM | MIT |
 | Cardinal 26.02 | modular, generative textures | GPL-3.0 |
 | Shortcircuit XT | sampler | MIT, still a beta |
@@ -73,9 +75,17 @@ Standard and Max for Live.
    between bass and kick, and silence. Fix what is off before saying "done". The same recording
    can measure all 791 sounds once, replacing guesses from names with facts.
    Done when: every sound has measured brightness, attack and length, and a muddy mix is caught.
+   *Built* (`src/ears.rs`): after a song or a change it listens along without touching playback, moves a
+   fader that is off (never one you moved), replaces a sound that stays silent, and warns about mud and
+   clipping. "fix the mix" solos each part and also corrects the low end. "learn the sounds" plays each
+   sound once and measures it: about 45 minutes for all, in as many goes as you like.
+   *Left:* run it on the real library, and set the mud line against real mixes.
 2. **Learn your taste.** Two versions, you pick one; thumbs up or down on a take or a sound. Weights in
    the palette move with it, kept in a local file you can read and reset.
    Done when: after 20 choices its picks beat the untrained ones in a blind test with you.
+   *Built* (`src/taste.rs`): "give me two versions", "b", "pick b", "I love this", "I hate the bass",
+   "what's my taste", "reset my taste". It guesses each choice first and reports how often it was right.
+   With a simulated listener, 20 choices are enough to beat untrained picks. *Left:* the blind test with you.
 3. **An arranger.** Up to four melodic parts (counter-melody, texture) inside Lite's 8 tracks, an instrument
    that changes per section, "make only the chorus darker".
 4. **Play along.** Listen to you live, follow key and tempo, answer with bass or drums. The ears
@@ -83,6 +93,9 @@ Standard and Max for Live.
 5. **Start from your idea.** Hum or play eight bars and it builds the song around them, keeping
    your tune.
 6. **Teach.** "Why does this chord work?", answered about the song that is open, with one thing to try.
+   *Built* (`src/teach.rs`): chords, bass, melody, drums, scale, sounds and form, from rules, no model.
 7. **Study references.** Point it at a song you like: it takes tempo, form, density and tone, not the tune.
+   *Built* (`src/reference.rs`): "study C:\music\song.mp3", then "make a song like <its name>".
+   *Left:* try it on real records; so far only made-up tracks.
 
-Start with 1. Without it every other step is judged blind.
+Next: 3 (the arranger).

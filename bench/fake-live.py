@@ -5,6 +5,10 @@ tracks, scenes, clips, devices and the Arrangement in memory and counts the mess
 
 Live must be closed (it uses the same ports). It makes a song, then asks for changes, and checks
 that every section and the timeline followed. It runs in a throwaway profile.
+
+The playhead moves (eight times as fast after the first seconds) and the meters answer. SILENT=chords
+gives that part a first instrument that makes no sound, QUIET=bass one that is far too quiet: the
+request "wait 20" lets it listen along, then prints what it did about it.
 """
 import json, os, socket, struct, subprocess, sys, tempfile, threading, time
 
@@ -42,10 +46,24 @@ class Live(threading.Thread):
         self.n = self.asked = 0
         self.fired, self.unknown = [], set()
         self.tempo, self.playing = 120.0, 0
+        self.t0, self.vol, self.first = time.time(), {}, {}
+
+    def beat(self):
+        s = time.time() - self.t0
+        return (s if s < 5 else 5 + (s - 5) * 8) * self.tempo / 60 if self.playing else 0.0
+
+    def meter(self, i):
+        part = self.tracks[i]["name"].replace("Lookout ", "")
+        dev = self.tracks[i]["dev"][:1]
+        if part == os.environ.get("SILENT") and self.first.setdefault(i, dev) == dev: return 0.0
+        return 0.2 if part == os.environ.get("QUIET") else {"drums": 0.8, "bass": 0.68, "chords": 0.6, "lead": 0.62}.get(part, 0.6)
 
     def run(self):
         while True:
-            b, _ = self.s.recvfrom(65536)
+            try:
+                b, _ = self.s.recvfrom(65536)
+            except ConnectionResetError:  # Windows: the asker hung up before the answer
+                continue
             addr, a = dec(b)
             self.n += 1
             r = self.do(addr, a)
@@ -62,9 +80,19 @@ class Live(threading.Thread):
         if x == "/live/song/get/track_names": return [t["name"] for t in T]
         if x == "/live/song/get/is_playing": return [self.playing]
         if x == "/live/song/get/tempo": return [self.tempo]
-        if x == "/live/song/get/current_song_time": return [0.0]
+        if x == "/live/song/get/current_song_time": return [self.beat()]
+        if x == "/live/song/set/current_song_time": self.t0 = time.time(); return
+        if x == "/live/song/stop_playing": self.playing = 0; return
+        if x == "/live/track/get/output_meter_level": return [a[0], self.meter(a[0]) if self.playing else 0.0]
+        if x == "/live/track/set/volume": self.vol[a[0]] = a[1]; return
+        if x == "/live/track/get/volume": return [a[0], self.vol.get(a[0], 0.85)]
+        if x == "/live/clip/fire": self.playing = 1; return
+        if x == "/live/song/delete_track":
+            T.pop(a[0])
+            for k in [k for k in C if k[0] == a[0]]: C.pop(k)
+            return
         if x == "/live/song/set/tempo": self.tempo = a[0]; return
-        if x == "/live/song/start_playing": self.playing = 1; return
+        if x == "/live/song/start_playing": self.playing, self.t0 = 1, time.time(); return
         if x == "/live/song/create_scene": self.scenes.append(""); return
         if x == "/live/song/create_midi_track": T.append({"name": "MIDI", "dev": []}); return
         if x == "/live/track/set/name": T[a[0]]["name"] = a[1]; return
@@ -118,6 +146,12 @@ def main():
                 return m
     call("initialize", {})
     def ask(q):
+        if q.startswith("wait "):
+            show = lambda: {t["name"]: (t["dev"][0] if t["dev"] else None, round(live.vol.get(i, 0.85), 2)) for i, t in enumerate(live.tracks)}
+            was = show()
+            time.sleep(float(q.split()[1]))
+            print(q, "-> changed:", {k: (was.get(k), v) for k, v in show().items() if was.get(k) != v})
+            return
         live.n = live.asked = 0
         live.fired.clear()
         was = {k: list(v["notes"]) for k, v in live.clips.items()}
@@ -129,7 +163,7 @@ def main():
         order = [i for i, n in enumerate(live.scenes) if n]
         same = all([c[1] for c in clips] == [now[(tr, s)] for s in order if (tr, s) in now] for tr, clips in live.arr.items() if live.tracks[tr]["name"].startswith("Lookout"))
         print(f"{q!r}: {time.time() - t:.1f} s here, {live.asked} questions of {live.n} messages; sections changed {len(scenes)} of {len(order)}; scenes fired {live.fired}; timeline matches scenes: {same}")
-        print("    " + r["content"][0]["text"].replace("\n", "\n    ")[:260])
+        print("    " + r["content"][0]["text"].replace("\n", "\n    ")[:int(os.environ.get("CHARS", "260"))])
     for q in sys.argv[2:] or ["make a pop song in A minor at 100 bpm", "make it darker", "make the song busier", "louder drums", "swap the chords for a pad", "add a bridge"]:
         ask(q)
     print("tracks", [(t["name"], t["dev"]) for t in live.tracks])

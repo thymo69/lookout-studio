@@ -1040,7 +1040,7 @@ pub fn find_track(d: &Daw, name: &str) -> anyhow::Result<Option<usize>> {
 }
 
 /// Live Lite allows 8 tracks (LOOKOUT_LIVE_MAX_TRACKS for other editions or limits).
-fn track_limit() -> usize {
+pub fn track_limit() -> usize {
     std::env::var("LOOKOUT_LIVE_MAX_TRACKS").ok().and_then(|v| v.parse().ok()).unwrap_or(8)
 }
 
@@ -1785,6 +1785,17 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
             did.push(format!("key {}", spec.key_name()));
         }
     }
+    // a mode by name: only the scale and the chords move, so you hear what the mode does
+    let question = ["what", "why", "how", "is ", "which", "who", "does", "explain"].iter().any(|w| t.trim_start().starts_with(w));
+    let told = t.split_whitespace().count() <= 2 || [" make ", " in ", " to ", " into ", " try ", " go ", " switch "].iter().any(|w| t.contains(w));
+    if let Some(m) = crate::theory::mode_in(&t).filter(|_| told && !question && spec.heard.is_none() && spec.roll.is_some()) {
+        if spec.roll.as_ref().is_some_and(|r| r.mode == m) {
+            did.push(format!("it's {} already", m.name()));
+        } else {
+            crate::theory::set_mode(spec, m);
+            did.push(format!("{} {}", spec.key_name().split(' ').next().unwrap_or(""), m.name()));
+        }
+    }
     // major to minor or back: chords that belong to the new mode
     if spec.roll.as_ref().is_some_and(|r| r.mode.minor() != spec.minor) {
         crate::theory::reroll(spec, &t);
@@ -2473,6 +2484,20 @@ fn section_session(sess: &Session, plan: &[Section], i: usize, slot: usize) -> S
     tmp.ending = plan.get(i + 1).map(|n| (kind.to_string(), kind_word(&n.kind).to_string()));
     tmp.rest = if out.is_empty() { vec!["-"] } else { out.clone() };
     tmp
+}
+
+/// When each part has notes, start to end: (from, to, parts), in beats. A loop is one stretch.
+pub fn sounding(sess: &Session) -> Vec<(f32, f32, Vec<&'static str>)> {
+    let on = |s: &Session| finished(s).parts.iter().filter(|p| !p.notes.is_empty() && !sess.muted.contains(p.name)).map(|p| p.name).collect::<Vec<_>>();
+    if sess.song.is_empty() {
+        return vec![(0.0, sess.spec.bars as f32 * 4.0, on(sess))];
+    }
+    let plan = song_plan(&sess.spec);
+    let mut at = 0.0;
+    sess.song.iter().enumerate().take(plan.len()).map(|(i, (slot, beats))| {
+        at += beats;
+        (at - beats, at, on(&section_session(sess, &plan, i, *slot)))
+    }).collect()
 }
 
 /// What has to be rewritten after a change to a song: for each section, the parts whose notes

@@ -11,6 +11,14 @@ use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NI
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+
+/// Put a line in the captions from anywhere (nothing if there is no overlay, or it is busy
+/// with a request of yours).
+pub fn tell(m: String) {
+    if let Some(sh) = SHARED.get().filter(|s| !s.busy.load(Ordering::Relaxed)) {
+        *sh.reading.lock().unwrap() = (crate::model::Reading { summary: m, ..Default::default() }, std::time::Instant::now());
+    }
+}
 const WM_TRAY: u32 = WM_APP + 7;
 const TIMER_QUIT: usize = 1;
 const CMD_LINE: usize = 1;
