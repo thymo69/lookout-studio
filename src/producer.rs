@@ -577,6 +577,10 @@ pub fn sketch(spec: &Spec) -> Sketch {
             Some(r) => crate::theory::comp(spec.style, r.comp, spec.style == Style::Ambient, second.is_some()),
             None => hits.to_vec(),
         };
+        // a preset that holds a whole chord on one key gets one key: the root
+        let one_key = roll.and_then(|r| r.sounds.get("chords")).is_some_and(|s| crate::palette::plays_chords(s.split_once(':').map(|x| x.1).unwrap_or(s)));
+        let key = |pc: u8| vec![if pc % 12 > 7 { 48 + pc % 12 } else { 60 + pc % 12 }];
+        let (played, played2) = if one_key { (key(pcs[0]), second.as_ref().map(|s| key(s[0]))) } else { (played, played2) };
         for &(at, dur) in &hits {
             for (i, p) in if at >= 2.0 { played2.as_ref().unwrap_or(&played) } else { &played }.iter().enumerate() {
                 // a lazy strum for the soft styles
@@ -1592,6 +1596,13 @@ fn parts_in(text: &str) -> Vec<&'static str> {
 /// The sound a phrase asks for: (part it suits, category, browser name or the phrase itself).
 fn sound_for(phrase: &str) -> (Option<&'static str>, &'static str, String) {
     let p = phrase.trim();
+    // "my felt piano": a preset or rack the artist saved in Live's User Library
+    if let Some(own) = p.strip_prefix("my ") {
+        return (None, "user_library", own.to_string());
+    }
+    if let Some((name, _)) = crate::palette::plugin(p) {
+        return (None, "plugins", name.to_string());
+    }
     for (w, cat, name) in SOUND_WORDS {
         if p.contains(w) {
             let part = match *cat {
@@ -1936,6 +1947,7 @@ fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, instrument
         if devs.first().map(|x| !has(x)).unwrap_or(true) {
             match swap_sound(d, track, want) {
                 Ok(_) => devs = devices(d, track),
+                Err(_) if want.starts_with("plugins:") => report.push(format!("  {wanted} isn't in Live's Plug-Ins list, so {part} keeps its sound. Get it from {}, then turn on VST3 in Live's Plug-Ins settings", crate::palette::plugin(wanted).map(|p| p.1).unwrap_or("its maker"))),
                 Err(e) => report.push(format!("  couldn't load {wanted} on Lookout {part}: {e}")),
             }
         }
@@ -1946,7 +1958,8 @@ fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, instrument
         let names: &[&str] = &mine.into_iter().chain(names.iter().copied()).collect::<Vec<_>>();
         // a sound the producer picked for another style or take gets this one's sound;
         // anything else on the track (the user's own choice) stays
-        let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, part).1.iter().chain(crate::theory::more_sounds(*st, part)).any(|n| n.eq_ignore_ascii_case(dev)));
+        let recent = crate::theory::recent();
+        let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, part).1.iter().chain(crate::theory::more_sounds(*st, part)).any(|n| n.eq_ignore_ascii_case(dev))) || recent.iter().any(|t| t.sounds.iter().any(|n| n.eq_ignore_ascii_case(dev)));
         let inst: Vec<&String> = devs.iter().filter(|x| !is_our_fx(x)).collect();
         let restyle = inst.len() == 1 && ours(inst[0]) && match mine {
             Some(m) => !m.eq_ignore_ascii_case(inst[0]),
@@ -2003,7 +2016,12 @@ fn set_mix(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize) -> (f32,
 
 /// The section's notes as they go into Live: resting parts out, the ending written in.
 fn finished(sess: &Session) -> Sketch {
-    let mut sk = sketch(&sess.spec);
+    // written for the sound that will play it, also one swapped in since
+    let mut spec = sess.spec.clone();
+    if let Some(r) = spec.roll.as_mut() {
+        r.sounds.extend(sess.sounds.clone());
+    }
+    let mut sk = sketch(&spec);
     // a song section: the resting parts drop out, and the last bar or two becomes a fill or a
     // build into the next section
     for p in sk.parts.iter_mut() {
@@ -2020,6 +2038,11 @@ fn finished(sess: &Session) -> Sketch {
                 p.notes.retain(|n| n.start < from);
                 p.notes.extend(f.notes.iter().map(|n| Note { start: n.start + from, ..*n }));
             }
+        }
+    }
+    for p in sk.parts.iter_mut().filter(|p| ["bass", "chords", "lead"].contains(&p.name)) {
+        if let Some(sound) = spec.roll.as_ref().and_then(|r| r.sounds.get(p.name)).and_then(|s| s.split_once(':')) {
+            crate::palette::suit(sound.1, sk.spec.bpm, &mut p.notes);
         }
     }
     sk

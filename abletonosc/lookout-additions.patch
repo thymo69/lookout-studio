@@ -17,7 +17,7 @@ index 76aefec..65118aa 100644
 +
 +        def _root(category):
 +            browser = Live.Application.get_application().browser
-+            if category not in ("instruments", "drums", "sounds", "audio_effects", "midi_effects", "samples", "clips", "packs", "user_library"):
++            if category not in ("instruments", "drums", "sounds", "audio_effects", "midi_effects", "samples", "clips", "packs", "plugins", "user_library"):
 +                raise ValueError("unknown browser category: %s" % category)
 +            return browser, getattr(browser, category)
 +

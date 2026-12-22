@@ -230,6 +230,7 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
         key: producer::key_named(req).is_some(),
         mode: producer::key_named(req).is_some() || low.contains("major") || low.contains("minor") || theory::mode_in(&low).is_some() || crate::lingo::genre(&low).is_some_and(|g| g.minor.is_some()),
     };
+    let used = theory::played(recent);
     let (mut take, print) = theory::unlike(recent, || {
         let mut r = theory::Rand(theory::fresh());
         // nothing in the words names a style: any of them
@@ -255,7 +256,7 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
         let leaned = memory::lean(&mut spec, &mut sounds, req);
         // the words win over habits
         sounds.extend(brief.sounds.clone());
-        theory::roll_music(&mut spec, req, form, gn, &mut r);
+        theory::roll_music(&mut spec, req, form, gn, &sounds, &used, &mut r);
         let print = theory::fingerprint(&spec);
         (Take { spec, sounds, brief, leaned, sky, print: print.clone() }, print)
     });
@@ -563,11 +564,48 @@ mod tests {
     }
 
     #[test]
+    fn instruments_vary_and_fit() {
+        let sky = crate::sky::now();
+        let mut recent = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        let mut signature = 0;
+        for _ in 0..30 {
+            let t = super::compose("a uk drill song", true, &sky, &recent);
+            let s = &t.spec.roll.as_ref().unwrap().sounds;
+            signature += (s["bass"] == "sounds:Talking 808 Bass") as usize;
+            assert!(!crate::palette::plays_chords(s["chords"].trim_start_matches("sounds:")), "{s:?}");
+            names.extend(s.values().cloned());
+            recent.push(t.print);
+        }
+        // the genre's own bass keeps turning up, and the rest of the band keeps changing
+        assert!((5..=29).contains(&signature), "{signature}");
+        assert!(names.len() > 40, "{}", names.len());
+        // words still win, and the take knows what plays it
+        let t = super::compose("a house song with rhodes and upright bass", true, &sky, &[]);
+        assert_eq!(t.spec.roll.as_ref().unwrap().sounds["bass"], "sounds:Upright Bass");
+        assert!(theory::describe(&t.spec).contains("Upright Bass on the bass"));
+        // a preset that plays a chord per key gets one key at a time
+        let mut s = t.spec.clone();
+        s.roll.as_mut().unwrap().sounds.insert("chords".into(), "sounds:Chord Key Stabs".into());
+        let sk = producer::sketch(&s);
+        let n = &sk.parts.iter().find(|p| p.name == "chords").unwrap().notes;
+        assert!(n.windows(2).all(|w| w[0].start != w[1].start));
+        // a saved preset or a plugin can be asked for by name
+        let mut sess = Session::new(s, 0);
+        producer::revise(&mut sess, "use surge xt for the lead");
+        assert_eq!(sess.sounds["lead"], "plugins:Surge XT");
+        producer::revise(&mut sess, "use my felt piano for the chords");
+        assert_eq!(sess.sounds["chords"], "user_library:felt piano");
+    }
+
+    #[test]
     fn a_change_after_a_song_edits_the_song() {
         let t = super::compose("a pop song in A minor", true, &crate::sky::now(), &[]);
         let mut before = Session::new(t.spec, 4);
         before.spec.roll.as_mut().unwrap().wabi = false;
         before.spec.dark = 0;
+        // synths, so a swap needs no notes moved into a played instrument's range
+        before.spec.roll.as_mut().unwrap().sounds = [("chords", "sounds:Warm Analog Pad"), ("lead", "sounds:Sweet Lead"), ("bass", "sounds:Analog Bass"), ("drums", "drums:707 Core Kit")].map(|(p, s)| (p.to_string(), s.to_string())).into();
         before.song = producer::song_plan(&before.spec).iter().enumerate().map(|(i, s)| (i, s.bars as f32 * 4.0)).collect();
         let edit = |q: &str| {
             let mut after = before.clone();

@@ -34,6 +34,7 @@ mod brief;
 mod lingo;
 mod theory;
 mod genres;
+mod palette;
 mod memory;
 mod model;
 mod overlay;

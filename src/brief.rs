@@ -489,19 +489,6 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
             b.unmet.push(format!("only two melodic parts (chords, lead): no room for {}", inst.words[0]));
         }
     }
-    // the subgenre's own sounds where the words didn't pick one
-    if let Some(gn) = genre {
-        let mut got = Vec::new();
-        for (part, sound) in gn.sounds {
-            if !b.sounds.contains_key(*part) {
-                b.sounds.insert(part.to_string(), sound.to_string());
-                got.push(format!("{} on the {part}", sound.split(':').nth(1).unwrap_or(sound)));
-            }
-        }
-        if !got.is_empty() {
-            b.heard.push(format!("{} sounds: {}", gn.names[0], got.join(", ")));
-        }
-    }
     if b.sounds.contains_key("lead") {
         spec.lead = true;
     }
@@ -832,10 +819,9 @@ mod tests {
         assert_eq!(s.style, Style::Darkwave);
         assert!(b.report().contains("no rock style yet"), "{}", b.report());
         assert_eq!(s.bpm, Style::Darkwave.default_bpm());
-        // a subgenre brings its tempo and sounds
+        // a subgenre brings its tempo (its sounds come with the roll)
         let (s, b) = brief("a uk drill song with grimy slides");
         assert_eq!((s.style, s.bpm), (Style::Trap, 142.0));
-        assert_eq!(b.sounds.get("bass").map(|x| x.as_str()), Some("sounds:Talking 808 Bass"));
         assert!(b.report().contains("drill (on trap"), "{}", b.report());
         // sound slang
         let (_, b) = brief("dubstep with filthy wobbles and supersaws");

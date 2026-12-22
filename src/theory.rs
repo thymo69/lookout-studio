@@ -387,7 +387,7 @@ pub fn weather(parts: &mut [Part], spec: &Spec) {
 /// Turn wabi-sabi on or off for a take (a sketch from before rolls gets one).
 pub fn set_wabi(spec: &mut Spec, on: bool) {
     if spec.roll.is_none() {
-        roll_music(spec, "", String::new(), None, &mut Rand(spec.seed));
+        roll_music(spec, "", String::new(), None, &BTreeMap::new(), &[], &mut Rand(spec.seed));
     }
     if let Some(r) = spec.roll.as_mut().filter(|r| r.wabi != on) {
         r.wabi = on;
@@ -659,7 +659,8 @@ fn mood_mode(t: &str, minor: bool) -> Option<Mode> {
 }
 
 /// After the brief: mode, chords, pace, voicing, groove, bass, motif and sounds.
-pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>, r: &mut Rand) {
+/// `asked` holds the sounds the words chose, `used` the names recent takes played.
+pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>, asked: &BTreeMap<String, String>, used: &[String], r: &mut Rand) {
     let t = text.to_lowercase();
     let c = genre.and_then(craft);
     let wabi = t.contains("wabi") || r.chance(if dance(spec.style) { 5 } else { 12 });
@@ -689,17 +690,35 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         Style::House | Style::Pop => r.pick(&[0.0, 0.0, 0.03, 0.06]),
         _ => 0.0,
     };
-    let mut sounds = BTreeMap::new();
+    let comp_n = if wabi { r.pick(&[0, 3]) } else { r.below(5) as u8 };
+    // who plays it: the words' own choice, the genre's signature about half the time, otherwise
+    // whatever in the library fits the part, the mood and the rest of the band
+    let bare = |s: &str| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string();
+    let signature = genre.and_then(crate::lingo::genre).map(|g| g.sounds).unwrap_or(&[]);
+    let world: Vec<&str> = signature.iter().filter_map(|x| x.1.split_once(':')).map(|x| x.1).collect();
+    let hits = comp(spec.style, comp_n, spec.style == Style::Ambient, false);
+    let ask = crate::palette::Ask {
+        style: spec.style,
+        dark: spec.dark,
+        energy: spec.energy,
+        wabi,
+        stabs: hits.iter().all(|h| h.1 < 0.6),
+        genre: &world,
+        used,
+    };
+    let mut sounds: BTreeMap<String, String> = BTreeMap::new();
+    let mut band: Vec<(&str, String)> = Vec::new();
     for part in ["drums", "bass", "chords", "lead"] {
         let (cat, own) = crate::producer::sounds(spec.style, part);
-        let pool: Vec<&str> = own.iter().chain(more_sounds(spec.style, part)).copied().collect();
-        sounds.insert(part.to_string(), format!("{cat}:{}", r.pick(&pool)));
-    }
-    // the genre's instruments, more often than not
-    for (part, sound) in genre.and_then(crate::lingo::genre).map(|g| g.sounds).unwrap_or(&[]) {
-        if r.chance(75) {
-            sounds.insert(part.to_string(), sound.to_string());
-        }
+        let sign = signature.iter().find(|x| x.0 == part).map(|x| x.1).filter(|s| !crate::palette::plays_chords(&bare(s)));
+        let known: Vec<&str> = own.iter().chain(more_sounds(spec.style, part)).copied().chain(sign.and_then(|s| s.split_once(':')).map(|x| x.1)).collect();
+        let sound = match (asked.get(part), sign) {
+            (Some(s), _) => s.clone(),
+            (None, Some(s)) if r.chance(50) => s.to_string(),
+            _ => format!("{cat}:{}", crate::palette::choose(part, &ask, &known, &band, r).unwrap_or(own[0])),
+        };
+        band.push((part, bare(&sound)));
+        sounds.insert(part.to_string(), sound);
     }
     let bass = match spec.style {
         _ if c.is_some() => r.pick(c.unwrap().bass),
@@ -717,7 +736,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
             None => spec.style.sevenths() || r.chance(35),
         },
         voicing: r.below(2) as u8,
-        comp: if wabi { r.pick(&[0, 3]) } else { r.below(5) as u8 },
+        comp: comp_n,
         groove: if beats > 0 { 1 + r.below(beats) as u8 } else { r.below(grooves + 1) as u8 },
         bass,
         swing,
@@ -738,10 +757,11 @@ pub fn reroll(spec: &mut Spec, text: &str) {
     if let Some(old) = spec.roll.take() {
         // a genre named now, or the one it had if it still fits the style
         let genre = crate::lingo::genre(text).map(|g| g.names[0]).or_else(|| crate::lingo::genre(&old.genre).filter(|g| g.base == spec.style).map(|g| g.names[0]));
-        roll_music(spec, text, old.form, genre, &mut Rand(fresh()));
+        roll_music(spec, text, old.form, genre, &BTreeMap::new(), &played(&recent()), &mut Rand(fresh()));
         if old.wabi {
             set_wabi(spec, true);
         }
+        remember(&fingerprint(spec));
     }
 }
 
@@ -804,6 +824,14 @@ pub struct Fingerprint {
     pub form: String,
     pub groove: u8,
     pub motif: String,
+    /// the instruments, by name
+    #[serde(default)]
+    pub sounds: Vec<String>,
+}
+
+/// The instruments of the last dozen takes: a new one reaches for others.
+pub fn played(takes: &[Fingerprint]) -> Vec<String> {
+    takes.iter().rev().take(12).flat_map(|t| t.sounds.iter().cloned()).collect()
 }
 
 pub fn fingerprint(spec: &Spec) -> Fingerprint {
@@ -816,6 +844,7 @@ pub fn fingerprint(spec: &Spec) -> Fingerprint {
         form: spec.form.iter().map(|s| format!("{}{}", s.kind, s.bars)).collect::<Vec<_>>().join(" "),
         groove: r.map(|r| r.groove).unwrap_or(0),
         motif: r.map(|r| r.motif.iter().map(|m| format!("{}:{}", m.0, m.2)).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
+        sounds: r.map(|r| r.sounds.values().map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string()).collect()).unwrap_or_default(),
     }
 }
 
@@ -885,6 +914,8 @@ pub fn describe(spec: &Spec) -> String {
     v.push(["the style's own bass line", "a pedal bass", "a walking bass", "bass locked to the kick", "a tresillo bass"][r.bass as usize % 5].into());
     v.push(if r.voicing == 1 { "open voicings" } else { "close voicings" }.into());
     v.push(format!("groove {}", r.groove + 1));
+    let on = |p: &str| r.sounds.get(p).map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string());
+    v.push(["bass", "chords", "lead"].iter().filter(|p| **p != "lead" || spec.lead).filter_map(|p| on(p).map(|s| format!("{s} on the {p}"))).chain(on("drums")).collect::<Vec<_>>().join(", "));
     if r.wabi {
         v.push("wabi-sabi: loose, sparse, worn tape, left a little unfinished".into());
     }
@@ -905,7 +936,7 @@ mod tests {
                 let mut s = parse_as("8 bars", *st, None);
                 let f = roll_frame(&mut s, Given::default(), true, None, &mut r);
                 s.lead = true;
-                roll_music(&mut s, "", f, None, &mut r);
+                roll_music(&mut s, "", f, None, &BTreeMap::new(), &[], &mut r);
                 s.roll.as_mut().unwrap().wabi = false;
                 v.push(s);
             }
