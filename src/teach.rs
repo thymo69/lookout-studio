@@ -3,12 +3,15 @@
 //! the composer knows what it wrote. Every answer ends with one thing to try, in words Lookout
 //! understands.
 
-use crate::producer::{chord_name, chord_pcs_from_name, kind_word, section_spec, sketch, song_plan, spell, Session, Spec, NAMES};
-use crate::theory::{harmony, numeral, Mode};
+use crate::producer::{chord_pcs_from_name, kind_word, section_spec, sketch, song_plan, Session, Spec};
+use crate::theory::{harmony, Mode};
 
 /// Is this a question about the open song (not music in general)?
 pub fn asks(l: &str) -> bool {
     let l = l.trim();
+    if term(l).is_some() {
+        return true;
+    }
     let n = l.split_whitespace().count();
     let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric() && c != '\'').collect();
     let has = |w: &[&str]| words.iter().any(|x| w.contains(x));
@@ -29,10 +32,12 @@ struct Chord {
     fifth: u8,
     pcs: Vec<u8>,
     name: String,
+    /// its notes, spelled as the chord spells them
+    notes: Vec<String>,
 }
 
 fn note(pc: u8, s: &Spec) -> String {
-    spell(NAMES[pc as usize % 12], s.flat_key())
+    crate::harmony::spelled(pc % 12, s)
 }
 
 /// The progression as it goes round: a numeral and the notes of each chord.
@@ -46,20 +51,18 @@ fn chords(s: &Spec) -> Vec<Chord> {
             let (flat, d) = [("", "I"), ("b", "II"), ("", "II"), ("b", "III"), ("", "III"), ("", "IV"), ("b", "V"), ("", "V"), ("b", "VI"), ("", "VI"), ("b", "VII"), ("", "VII")][semis as usize];
             format!("{flat}{}{}", if third == 3 { d.to_lowercase() } else { d.to_string() }, if fifth == 6 { "°" } else { "" })
         });
-        Chord { label, semis, third, fifth, name: spell(&chord_name(&pcs), s.flat_key()), pcs }
+        let (mut name, notes) = crate::harmony::spell_chord(&label, &pcs, s);
+        if s.heard.is_some() {
+            // your chords keep the names you gave them
+            name = crate::producer::spell(&crate::producer::chord_name(&pcs), s.flat_key());
+        }
+        Chord { label, semis, third, fifth, name, notes, pcs }
     };
     let rolled = s.roll.as_ref().filter(|r| !r.prog.is_empty() && s.prog.is_none() && s.heard.is_none());
     let v: Vec<Chord> = match (rolled, harmony(s)) {
-        (Some(r), Some(h)) => {
-            // the numerals give the order; the bars give the voices (sevenths and all)
-            let bars: Vec<&Vec<u8>> = h.iter().flat_map(|b| std::iter::once(&b.first).chain(b.second.as_ref())).collect();
-            r.prog.split(' ').filter_map(|n| {
-                let (semis, q) = numeral(n)?;
-                let root = (s.root + semis) % 12;
-                let third = (root + q[1]) % 12;
-                let pcs = bars.iter().find(|b| b[0] == root && (b.contains(&third) || b.len() < 3)).map(|b| b.to_vec()).unwrap_or_else(|| q.iter().map(|x| (root + x) % 12).collect());
-                Some(named(pcs, Some(n.to_string())))
-            }).collect()
+        (Some(r), Some(_)) => {
+            use crate::harmony::{level, notes, numerals};
+            numerals(r).into_iter().map(|n| named(notes(&n, s.root, r.mode, level(r), s.style.fifths()), Some(n))).collect()
         }
         _ => sketch(s).chords.iter().filter_map(|n| chord_pcs_from_name(n)).filter(|p| !p.is_empty()).map(|p| named(p, None)).collect(),
     };
@@ -78,6 +81,16 @@ fn job(c: &Chord, next: Option<&Chord>, s: &Spec) -> String {
     let n = |i: u8| note(s.root + i, s);
     let home = n(0);
     let falls = next.is_some_and(|x| (c.semis + 5) % 12 == x.semis);
+    let to = next.map(|x| x.name.as_str()).unwrap_or("the next chord");
+    if c.label.contains("sus") {
+        return if c.label.contains("sus4") { format!("suspended: its {} sits where the third belongs and wants to sink into it, so it waits", c.notes[1]) } else { format!("suspended: {} instead of a third leaves it open, neither major nor minor", c.notes[1]) };
+    }
+    if c.label.starts_with("bII7") {
+        return format!("a tritone sub: it stands in for the chord that would pull to {to}, shares the two notes that do the pulling, and slides in from a semitone above");
+    }
+    if c.label.starts_with("V/") {
+        return format!("a visitor from outside the key: it acts as the pulling chord of {to}, its {} leading in by a semitone, so that one arrives like a small home", c.notes.get(1).cloned().unwrap_or_default());
+    }
     if c.third == 0 {
         return "a bare fifth: neither happy nor sad, just weight".into();
     }
@@ -108,9 +121,9 @@ fn job(c: &Chord, next: Option<&Chord>, s: &Spec) -> String {
 }
 
 /// How one chord becomes the next: what stays and what slides.
-fn step(a: &Chord, b: &Chord, s: &Spec) -> String {
-    let stay: Vec<String> = a.pcs.iter().filter(|p| b.pcs.contains(p)).map(|p| note(*p, s)).collect();
-    let slide: Vec<String> = a.pcs.iter().filter(|p| !b.pcs.contains(p)).filter_map(|p| [1u8, 11].iter().find(|d| b.pcs.contains(&((p + *d) % 12)) && !a.pcs.contains(&((p + *d) % 12))).map(|d| format!("{} slides to {}", note(*p, s), note(p + d, s)))).collect();
+fn step(a: &Chord, b: &Chord) -> String {
+    let stay: Vec<String> = b.pcs.iter().zip(&b.notes).filter(|p| a.pcs.contains(p.0)).map(|p| p.1.clone()).collect();
+    let slide: Vec<String> = a.pcs.iter().zip(&a.notes).filter(|p| !b.pcs.contains(p.0)).filter_map(|(p, from)| b.pcs.iter().zip(&b.notes).find(|q| [1, 11].contains(&((q.0 + 12 - p) % 12)) && !a.pcs.contains(q.0)).map(|q| format!("{from} slides to {}", q.1))).collect();
     let mut v = Vec::new();
     if !stay.is_empty() {
         v.push(format!("{} stay{}", stay.join(" and "), if stay.len() == 1 { "s" } else { "" }));
@@ -129,12 +142,94 @@ fn mode_says(m: Mode, s: &Spec) -> String {
         Mode::Dorian => format!("minor with a bright sixth ({} instead of {}): sad but moving", n(9), n(8)),
         Mode::Phrygian => format!("minor with {} a semitone above the root: tense and dark", n(1)),
         Mode::HarmonicMinor => format!("minor with a raised seventh ({}): that wide gap below it is the dramatic, old-world sound", n(11)),
+        Mode::MelodicMinor => format!("minor below, major above ({} and {}): it can climb home smoothly, the jazz minor", n(9), n(11)),
+        Mode::PhrygianDominant => format!("a major third over a flat second ({} and {}): the wide step between them is the flamenco and desert sound", n(4), n(1)),
     }
+}
+
+/// Theory words and what they mean: (names, meaning, an example as numerals, something to try). The example
+/// is played out in the open song's key. "m:" and "M:" give one for minor and one for major.
+type Term = (&'static [&'static str], &'static str, &'static str, &'static str);
+#[rustfmt::skip]
+const TERMS: &[Term] = &[
+    (&["secondary dominant", "applied dominant", "applied chord"], "A chord from outside the key that acts as the pulling chord of some chord other than home. For a moment that chord feels like a small home.", "M:I V7/vi vi|m:i V7/iv iv", "add a secondary dominant"),
+    (&["tritone sub", "tritone substitution"], "The pulling chord swapped for the dominant seventh a tritone away. Both hold the same two restless notes, so it still pulls, but the bass slides down a semitone.", "M:ii7 bII7 Imaj7|m:ii° bII7 i7", "add a tritone sub"),
+    (&["borrowed chord", "modal interchange", "modal mixture", "parallel minor", "parallel key"], "A chord taken from the major or minor key on the same home note. Home stays put and the light changes.", "M:I IV iv I|m:i IV i", "add a borrowed chord"),
+    (&["ii-v-i", "ii v i", "two five one", "2 5 1", "2-5-1"], "Away, pull, home: each root falls a fifth into the next. It's the backbone of jazz.", "M:ii7 V7 Imaj7|m:ii° V7 i7", "add a turnaround"),
+    (&["sus chord", "suspended chord", "suspension"], "A chord with its third held back, a fourth or a second in its place. It sounds like a held breath until the third arrives.", "V7sus4 V7", "add a sus chord"),
+    (&["plagal cadence", "plagal"], "Ending by sinking from the fourth chord to home, the amen at the end of a hymn. Softer than the fifth's pull.", "M:IV I|m:iv i", "plagal cadence"),
+    (&["deceptive cadence", "deceptive"], "The pull home that lands on another chord instead. The ear expected home, so the song has to go on.", "M:V7 vi|m:V7 bVI", "deceptive cadence"),
+    (&["backdoor cadence", "backdoor"], "Coming home from a whole step below, with chords borrowed from the flat side: no leading note, just a warm rise.", "M:iv bVII7 I|m:bVI bVII i", "backdoor cadence"),
+    (&["cadence"], "The way a phrase ends, like punctuation: the fifth chord to home is a full stop, stopping on the fifth is a comma, landing elsewhere is a raised eyebrow.", "M:V7 I|m:V7 i", "plagal cadence"),
+    (&["inversion", "slash chord"], "A chord with a note other than its root at the bottom. Written with a slash, it lets the bass move by step under chords that jump.", "", "use slash chords"),
+    (&["voice leading"], "Moving each note of a chord to the nearest note of the next. The fewer and smaller the moves, the smoother it sounds. Lookout picks its voicings that way, the top note most carefully of all.", "", "use slash chords"),
+    (&["ninth chord", "9th chord", "extension", "extended chord", "eleventh", "thirteenth"], "Thirds stacked past the seventh: ninth, eleventh, thirteenth. They add colour without changing what the chord does.", "M:Imaj9 ii9 V13|m:i9 V7b9", "richer chords"),
+    (&["seventh chord", "7th chord"], "A triad with one more third on top. A major seventh glows, a minor one softens, and on the fifth chord it adds the note that pulls home.", "M:Imaj7 vi7 V7|m:i7 V7", "richer chords"),
+    (&["triad"], "Three notes: a root, a third that says major or minor, and a fifth that steadies it.", "M:I vi IV|m:i iv bVI", "simpler chords"),
+    (&["key change", "modulation", "modulate"], "Moving home to another note. It works best when the bar before plays the new key's own fifth chord, so you hear the door open.", "", "add a key change"),
+    (&["tension and release", "tension"], "Some chords sit still and some want to move. The fifth chord holds the note a semitone under home and the ear waits for it. Music is mostly making that wait longer or shorter.", "M:V7sus4 V7 I|m:V7sus4 V7 i", "add a sus chord"),
+    (&["circle of fifths"], "The twelve keys in a ring, each a fifth from the next. Neighbours share all their notes but one, and chords that fall round the ring always sound like they're going somewhere.", "M:vi ii V I|m:i iv bVII bIII", "add a turnaround"),
+    (&["relative minor", "relative major", "relative key"], "Two keys with the same notes and a different home.", "M:I vi|m:i bIII", "make it brighter"),
+    (&["leading note", "leading tone"], "The note a semitone under home. It has only one place to go, and that's most of what makes the fifth chord pull.", "M:V7 I|m:V7 i", "add a sus chord"),
+    (&["appoggiatura", "leaning note"], "A note beside the one you want, on the beat, that then gives way to it. It's the ache in most slow melodies.", "", "more expressive melody"),
+    (&["passing note", "passing tone", "passing chord"], "Something on the way between two places that belong. It's allowed to clash because it doesn't stay.", "", "add a secondary dominant"),
+    (&["tresillo"], "Three hits across two beats' worth of eighths, 3 + 3 + 2. It leans against the beat, and half the world's dance music is built on it.", "", "busier"),
+    (&["syncopation"], "Hits where the beat isn't. The body fills in the missing beat, and that's what makes it move.", "", "busier"),
+    (&["polyrhythm"], "Two ways of counting at once, like threes over fours. They drift apart and meet again, and the meeting is the reward.", "", "add a polyrhythm"),
+    (&["chord progression"], "Chords in an order that leaves home, builds a pull, and comes back or refuses to.", "M:I IV V I|m:i iv V i", "new chords"),
+    (&["dorian"], "Minor with a raised sixth: sad but moving. Its fourth chord is major.", "i IV", "make it dorian"),
+    (&["mixolydian"], "Major with a lowered seventh: bright and earthy. Its home from home is the chord a whole step below.", "I bVII IV", "make it mixolydian"),
+    (&["phrygian dominant"], "Phrygian with a major third: the flamenco and desert scale.", "I bII", "make it phrygian dominant"),
+    (&["melodic minor", "jazz minor"], "Minor with the sixth and seventh of major, so a tune can climb home by step.", "i IV V", "make it melodic minor"),
+    (&["harmonic minor"], "Minor with a raised seventh, so its fifth chord pulls as hard as a major key's.", "i iv V i", "make it harmonic minor"),
+    (&["phrygian"], "Minor with a second step only a semitone up: tense and dark.", "i bII", "make it phrygian"),
+    (&["lydian"], "Major with a raised fourth: bright and weightless.", "I II", "make it lydian"),
+];
+
+/// The theory word a question is about ("what is a tritone sub"), if it's asking what one is.
+fn term(l: &str) -> Option<&'static Term> {
+    let l = l.trim().trim_end_matches(['?', '!', '.']);
+    let ask = ["what is a ", "what is an ", "what is ", "what's a ", "what's an ", "what's ", "whats a ", "whats ", "what are ", "what does ", "explain what ", "explain ", "teach me about ", "teach me ", "tell me about ", "define ", "how does a ", "how does ", "how do "];
+    let rest = ask.iter().find_map(|a| l.strip_prefix(a))?;
+    // "the", "this" and "my" are about the song, unless the word is one that has only one
+    if rest.split_whitespace().count() > 6 || rest.split(' ').any(|w| ["this", "my", "here", "our"].contains(&w)) || rest.starts_with("the ") && !rest.starts_with("the circle") {
+        return None;
+    }
+    let t = format!(" {} ", rest.replace(['?', ','], " "));
+    TERMS.iter().find(|x| x.0.iter().any(|w| t.contains(&format!(" {w} ")) || t.contains(&format!(" {w}s "))))
+}
+
+pub fn is_term(l: &str) -> bool {
+    term(l).is_some()
+}
+
+/// The same with no song open: in C major.
+pub fn in_c(q: &str) -> String {
+    let s = Spec { root: 0, minor: false, roll: None, ..crate::producer::parse_request("a pop sketch in C major") };
+    term(&q.to_lowercase()).map(|t| lesson(t, &s).replace("On your song's home note, C", "In C")).unwrap_or_default()
+}
+
+fn lesson(t: &Term, s: &Spec) -> String {
+    let mut out = vec![t.1.to_string()];
+    let eg = t.2.split('|').find_map(|x| x.strip_prefix(if s.minor { "m:" } else { "M:" }).or((!x.contains(':')).then_some(x))).unwrap_or("");
+    if !eg.is_empty() {
+        let mode = if s.minor { Mode::Aeolian } else { Mode::Ionian };
+        let ch: Vec<(String, Vec<String>)> = eg.split(' ').map(|n| crate::harmony::spell_chord(n, &crate::harmony::notes(n, s.root, mode, 0, false), s)).collect();
+        out.push(format!("On your song's home note, {}: {}.", crate::harmony::tonic(s), ch.iter().map(|c| format!("{} ({})", c.0, c.1.join(" "))).collect::<Vec<_>>().join(" → ")));
+    }
+    if let Some(r) = &s.roll {
+        if let Some(m) = crate::harmony::MOVES.iter().find(|m| r.moves.iter().any(|x| x == m.name) && m.says.contains(t.0[0])) {
+            out.push(format!("This song has {}. Try: \"explain the chords\" to see where.", m.says.split(':').next().unwrap_or(m.says)));
+            return out.join("\n");
+        }
+    }
+    out.push(format!("Try: \"{}\", and listen for what changes.", t.3));
+    out.join("\n")
 }
 
 /// Things to try, each something Lookout can do.
 #[cfg(test)]
-const TRY: &[&str] = &["make it dorian", "make it brighter", "swap the chords for a pad", "busier", "sparser", "swap the lead for bells", "add a bridge", "another take"];
+const TRY: &[&str] = &["make it dorian", "make it brighter", "swap the chords for a pad", "busier", "sparser", "swap the lead for bells", "add a bridge", "another take", "richer chords", "simpler chords", "add a secondary dominant"];
 
 /// The section a question names, or the one at `at` beats into the song, else the whole.
 fn section_of(q: &str, sess: &Session, at: Option<f32>) -> Option<(String, Spec, Option<usize>)> {
@@ -166,6 +261,9 @@ fn section_of(q: &str, sess: &Session, at: Option<f32>) -> Option<(String, Spec,
 /// Answer a question about the song. `at` = where it is playing, in beats, if it is.
 pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
     let l = q.to_lowercase();
+    if let Some(t) = term(&l) {
+        return lesson(t, &sess.spec);
+    }
     let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).collect();
     let has = |w: &[&str]| words.iter().any(|x| w.contains(x));
     if has(&["mix", "eq", "mixing", "tricks", "touches"]) {
@@ -212,7 +310,10 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
             4 => "It plays a tresillo, 3 + 3 + 2: the hits land across the beat, which is why it makes you move.".into(),
             _ => format!("It plays the {} way: mostly the root of each chord, so your ear always knows where the harmony is.", s.style.name()),
         });
-        if let [a, b, ..] = &c[..] {
+        let turned: Vec<String> = harmony(&s).unwrap_or_default().iter().filter(|b| b.bass != b.first[0]).map(|b| format!("{}{}/{}", note(b.first[0], &s), crate::harmony::suffix(&b.first), note(b.bass, &s))).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        if !turned.is_empty() {
+            out.push(format!("It doesn't always take the root: in {} it plays the third, so the line moves by step.", turned.join(" and ")));
+        } else if let ([a, b, ..], true) = (&c[..], kind != 1) {
             out.push(format!("Listen for the root moving from {} to {} as {} becomes {}.", note(a.pcs[0], &s), note(b.pcs[0], &s), a.name, b.name));
         }
         tip = "sparser";
@@ -221,6 +322,9 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
             Some(r) => {
                 out.push(format!("It's built from one small idea of {} notes. The first bar states it, then it {}.", r.motif.len(), ["comes back as it was, so you remember it", "answers itself a step lower", "answers itself a step higher, which builds", "answers itself upside down"][r.answer as usize % 4]));
                 out.push("On the strong beats it lands on notes of the chord; the notes in between are what give it movement.".into());
+                if r.lean {
+                    out.push("It also leans: on some long notes it touches the one above first and then gives way. That small ache is called an appoggiatura.".into());
+                }
                 if r.treat == 3 {
                     out.push("In this section the same idea is raised, so it feels like a peak.".into());
                 }
@@ -273,7 +377,7 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
             out.push(format!("Right now it's {} ({} in {}), in {place}: {}.", x.name, x.label, s.key_name(), job(x, next(i), &s)));
             let prev = &c[(i + c.len() - 1) % c.len()];
             if c.len() > 1 {
-                out.push(format!("Coming from {}: {}.", prev.name, step(prev, x, &s)));
+                out.push(format!("Coming from {}: {}.", prev.name, step(prev, x)));
             }
         } else {
             out.push(format!("{} goes {} in {}:", if place == "this" { "The progression".into() } else { let mut p = place.clone(); p[..1].make_ascii_uppercase(); p }, c.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(" → "), s.key_name()));
@@ -284,10 +388,18 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
             }
             if c.len() > 1 {
                 let (a, b) = (&c[0], &c[1]);
-                out.push(format!("Listen to {} becoming {}: {}.", a.name, b.name, step(a, b, &s)));
+                out.push(format!("Listen to {} becoming {}: {}.", a.name, b.name, step(a, b)));
             }
         }
-        tip = if roll.is_some_and(|r| r.mode == Mode::Dorian) { "make it brighter" } else { "make it dorian" };
+        if let Some(r) = roll.filter(|r| r.cadence > 0 && s.bars >= 4) {
+            let how = if r.cadence == 2 { "It ends on the pull and leaves the door open, so the next section answers it.".to_string() } else { format!("It ends with {}.", crate::harmony::CLOSES[if r.wabi { 6 } else { r.close as usize % crate::harmony::CLOSES.len() }].0) };
+            out.push(how);
+        }
+        tip = if s.style.fifths() || roll.is_none() { if roll.is_some_and(|r| r.mode == Mode::Dorian) { "make it brighter" } else { "make it dorian" } } else { match roll.map(crate::harmony::level) {
+            Some(0) => "richer chords",
+            Some(3) => "simpler chords",
+            _ => "add a secondary dominant",
+        } };
     }
     out.push(format!("Try: \"{tip}\", and listen for what changes."));
     out.join("\n")
@@ -307,6 +419,7 @@ mod tests {
         s.minor = mode.minor();
         let r = s.roll.as_mut().unwrap();
         (r.mode, r.prog, r.pace, r.sevenths, r.wabi, r.genre) = (mode, prog.into(), 0, false, false, String::new());
+        (r.moves, r.color, r.slash, r.lean) = (Vec::new(), 0, false, false);
         let mut sess = Session::new(s, 0);
         sess.song = song_plan(&sess.spec).iter().enumerate().map(|(i, x)| (i, x.bars as f32 * 4.0)).collect();
         sess
@@ -357,6 +470,31 @@ mod tests {
             }
             sess.spec.heard = Some(vec!["Am".into(), "F".into()]);
             assert!(answer("explain the chords", &sess, None).contains("Am → F"));
+        }
+    }
+
+    #[test]
+    fn theory_words_are_answered_in_the_songs_key() {
+        let s = song("I V vi IV", Mode::Ionian, 0);
+        for (q, want) in [("what is a secondary dominant?", "C (C E G) → E7 (E G# B D) → Am (A C E)"), ("what's a tritone sub", "Dm7 (D F A C) → Db7 (Db F Ab Cb)"), ("explain plagal cadences", "F (F A C) → C"), ("what is phrygian dominant", "flamenco")] {
+            assert!(asks(q), "{q}");
+            assert!(answer(q, &s, None).contains(want), "{q}: {}", answer(q, &s, None));
+        }
+        // every lesson ends in something Lookout does, and no example is broken
+        for t in TERMS {
+            for (p, m) in [("I V vi IV", Mode::Ionian), ("i iv bVI v", Mode::Aeolian)] {
+                let mut x = song(p, m, 7);
+                x.spec.form.iter_mut().for_each(|s| s.lift = 0);
+                assert!(!revise(&mut x, t.3).is_empty(), "{} in {}", t.3, m.name());
+                let a = lesson(t, &x.spec);
+                assert!(t.2.is_empty() || a.contains("home note, G"), "{a}");
+            }
+            for n in t.2.split(['|', ' ']).map(|n| n.trim_start_matches("m:").trim_start_matches("M:")).filter(|n| !n.is_empty()) {
+                assert!(crate::harmony::read(n).is_some(), "{n}");
+            }
+        }
+        for q in ["what is the bass doing", "explain the chords", "what is the tension in this song", "add a tritone sub", "explain my cadence"] {
+            assert!(term(q).is_none(), "{q}");
         }
     }
 

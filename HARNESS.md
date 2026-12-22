@@ -390,3 +390,26 @@ Run `lookout-studio --studio --midi-out "Lookout Studio Out"` and pick **Lookout
     `memory_forget`.
   - Act mode gets the top 5 relevant memories in its prompt, only when the model endpoint is on
     this PC. Tests use a temp file, never the real memory.
+
+## Music theory (`src/harmony.rs`)
+
+Rules, no model. Every take composes its harmony from these, and plain words change it:
+
+- **Progressions** are composed from what chords do (home, away, pull); the modes circle home through
+  their own chord. Genre progressions are still used about half the time, and genres built on a
+  vamp keep it.
+- **Extensions** by level: triads, sevenths, ninths, elevenths/thirteenths, only where the scale has
+  room. "richer chords", "simpler chords".
+- **Substitutions**, in every section: secondary dominant, tritone sub, borrowed chord, sus chord, ii-V.
+  "add a tritone sub", "no borrowed chords", "reharmonize it" (same tune, new chords).
+- **Cadences**: own pull, plagal, ii-V-I, back door, tritone, suspended, deceptive. "plagal cadence".
+- **Bass and voicing**: "use slash chords" lets the bass take a third where it then moves by step;
+  chords over a bass leave out the root. The top voice moves least.
+- **Tune**: follows each chord's own scale, reaches its resting note by step, never leaps more than an
+  octave. "make the melody ache" adds leaning notes.
+- **Key changes**: "add a key change"; the bar before plays the new key's fifth chord.
+- **Your chords**: "use ii V I", "i VI III VII", "change the chords to Am F C E7" are played as written,
+  in every section (the outro may still come home).
+- **Questions**: "what is a tritone sub" is answered with the chords in the open song's key.
+
+`cargo test takes_to_read -- --ignored --nocapture` prints fresh takes: chords, chorus and tune.

@@ -239,7 +239,17 @@ impl Spec {
     }
     /// Keys written with flats: F Bb Eb Ab Db Gb major, D G C F Bb Eb minor.
     pub fn flat_key(&self) -> bool {
-        let major_root = if self.minor { (self.root + 3) % 12 } else { self.root };
+        use crate::theory::Mode::*;
+        // the major key with the same notes: a mode is written with its signature
+        let up = match self.roll.as_ref().map(|r| r.mode).filter(|m| m.minor() == self.minor) {
+            Some(Dorian) => 10,
+            Some(Phrygian | PhrygianDominant) => 8,
+            Some(Lydian) => 7,
+            Some(Mixolydian) => 5,
+            _ if self.minor => 3,
+            _ => 0,
+        };
+        let major_root = (self.root + up) % 12;
         [5, 10, 3, 8, 1, 6].contains(&major_root)
     }
 }
@@ -414,7 +424,9 @@ pub fn chord_pcs_from_name(name: &str) -> Option<Vec<u8>> {
         let rest = if let Some(x) = rest.strip_prefix('#') { r += 1; x.to_string() } else if let Some(x) = rest.strip_prefix('b') { r -= 1; x.to_string() } else { rest };
         (r.rem_euclid(12) as u8, rest)
     };
-    let shape = crate::chords::SHAPES.iter().find(|(suf, _)| *suf == minor_hint.as_str()).map(|x| x.1).or_else(|| if minor_hint.starts_with('m') && !minor_hint.starts_with("maj") { Some(&[0u8, 3, 7][..]) } else { Some(&[0u8, 4, 7][..]) })?;
+    // the richer chords the composer writes, which the listener doesn't look for
+    const MORE: &[(&str, &[u8])] = &[("13", &[0, 4, 7, 10, 2, 9]), ("m11", &[0, 3, 7, 10, 2, 5]), ("7b9", &[0, 4, 7, 10, 1]), ("7sus4", &[0, 5, 7, 10]), ("9sus4", &[0, 5, 7, 10, 2]), ("69", &[0, 4, 7, 9, 2]), ("m(maj7)", &[0, 3, 7, 11])];
+    let shape = crate::chords::SHAPES.iter().chain(MORE).find(|(suf, _)| *suf == minor_hint.as_str()).map(|x| x.1).or_else(|| if minor_hint.starts_with('m') && !minor_hint.starts_with("maj") { Some(&[0u8, 3, 7][..]) } else { Some(&[0u8, 4, 7][..]) })?;
     Some(shape.iter().map(|i| (root + i) % 12).collect())
 }
 
@@ -443,29 +455,7 @@ pub fn key_from_chords(names: &[String]) -> (u8, bool) {
 }
 
 pub fn chord_name(pcs: &[u8]) -> String {
-    let r = pcs[0];
-    let iv: Vec<u8> = pcs.iter().map(|p| (p + 12 - r) % 12).collect();
-    let third_minor = iv.get(1) == Some(&3);
-    let fifth_dim = iv.get(2) == Some(&6);
-    let base = match (third_minor, fifth_dim) {
-        (true, true) => "dim",
-        (true, false) => "m",
-        _ => "",
-    };
-    let seventh = match iv.get(3) {
-        Some(11) => if third_minor { "maj7" } else { "maj7" },
-        Some(10) => if fifth_dim { "7b5" } else { "7" },
-        _ => "",
-    };
-    if iv.len() == 2 && iv[1] == 7 {
-        return format!("{}5", NAMES[r as usize]);
-    }
-    let name = match (base, seventh) {
-        ("dim", "7b5") => "m7b5".to_string(),
-        ("m", "maj7") => "m(maj7)".to_string(),
-        (b, s) => format!("{b}{s}"),
-    };
-    format!("{}{}", NAMES[r as usize], name)
+    format!("{}{}", NAMES[pcs[0] as usize % 12], crate::harmony::suffix(pcs))
 }
 
 /// Voice a chord near the previous voicing (smooth voice leading), between E3 and C6.
@@ -491,8 +481,13 @@ fn voice(pcs: &[u8], prev: &[u8], dark: i8) -> Vec<u8> {
                 continue;
             }
             let centre = v.iter().map(|p| *p as f32).sum::<f32>() / v.len() as f32;
+            // thirds down low are mud, and two top notes a semitone apart hide the tune
+            let mud: f32 = v.windows(2).filter(|w| w[1] - w[0] < 5 && w[0] < 50).count() as f32 * 6.0;
+            let rub = if v.len() > 2 && v[v.len() - 1] - v[v.len() - 2] == 1 { 5.0 } else { 0.0 };
+            // the top voice is the one people hear: it moves least
+            let top = prev.last().map(|p| (*v.last().unwrap() as f32 - *p as f32).abs() * 0.4).unwrap_or(0.0);
             let moved: f32 = if prev.is_empty() { 0.0 } else { v.iter().map(|n| prev.iter().map(|p| (*n as f32 - *p as f32).abs()).fold(f32::MAX, f32::min)).sum() };
-            let cost = (centre - target).abs() * 0.5 + moved;
+            let cost = (centre - target).abs() * 0.5 + moved + mud + rub + top;
             if cost < best.0 {
                 best = (cost, v);
             }
@@ -536,36 +531,46 @@ pub fn sketch(spec: &Spec) -> Sketch {
     let mut names = Vec::new();
     let mut prev: Vec<u8> = Vec::new();
     let mut roots: Vec<u8> = Vec::new();
+    // named the way the key spells it
+    let called = |p: &[u8]| format!("{}{}", crate::harmony::spelled(p[0], spec), crate::harmony::suffix(p));
     for bar in 0..spec.bars {
         let t0 = bar as f32 * 4.0;
         let own = harmony.as_ref().map(|h| &h[bar]);
         let second = own.and_then(|o| o.second.clone());
         let (pcs, name) = match &spec.heard {
-            _ if own.is_some() => (own.unwrap().first.clone(), chord_name(&own.unwrap().first)),
+            _ if own.is_some() => (own.unwrap().first.clone(), called(&own.unwrap().first)),
             Some(h) if !h.is_empty() => {
                 let n = &h[(bar + spec.shift) % h.len()];
                 (chord_pcs_from_name(n).unwrap_or_else(|| chord_pcs(spec, 0)), n.clone())
             }
             _ => {
                 let pcs = chord_pcs(spec, prog[(bar + spec.shift) % 4]);
-                let n = chord_name(&pcs);
+                let n = called(&pcs);
                 (pcs, n)
             }
         };
         let loop_len = spec.heard.as_ref().map(|h| h.len().max(1)).unwrap_or(4);
         if own.is_some() || bar < loop_len {
-            names.push(name);
-            names.extend(second.as_ref().map(|s| chord_name(s)));
+            let under = own.map(|o| o.bass).filter(|b| *b != pcs[0]);
+            names.push(match under {
+                Some(b) => format!("{name}/{}", crate::harmony::spelled(b, spec)),
+                None => name,
+            });
+            names.extend(second.as_ref().map(|s| called(s)));
         }
-        let v = voice(&pcs, &prev, spec.dark);
-        let v2 = second.as_ref().map(|s| voice(s, &v, spec.dark));
+        // over a bass, a big chord leaves out what the bass or nobody needs
+        let hand = |p: &[u8]| crate::harmony::hand(p, roll.is_some_and(|r| r.alone));
+        let v = voice(&hand(&pcs), &prev, spec.dark);
+        let v2 = second.as_ref().map(|s| voice(&hand(s), &v, spec.dark));
         prev = v2.clone().unwrap_or_else(|| v.clone());
         let open = roll.is_some_and(|r| r.voicing == 1);
         let played = if open { crate::theory::drop2(&v) } else { v.clone() };
         let played2 = v2.as_ref().map(|x| if open { crate::theory::drop2(x) } else { x.clone() });
-        let root_bass = 36 + (pcs[0] + 12 - 0) % 12; // C2..B2
+        let under = own.map(|o| o.bass).unwrap_or(pcs[0]);
+        let root_bass = 36 + under % 12; // C2..B2
         let root_bass = if root_bass > 43 { root_bass - 12 } else { root_bass };
-        let fifth = root_bass + 7;
+        // the fifth, or over an inversion the chord's root above it
+        let fifth = root_bass + if under == pcs[0] { 7 } else { (pcs[0] + 12 - under) % 12 };
         roots.push(root_bass);
 
         // chords
@@ -604,7 +609,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
         // bass
         let rolled = roll.and_then(|r| {
             let next = match &harmony {
-                Some(h) => low(h[(bar + 1) % h.len()].first[0]),
+                Some(h) => low(h[(bar + 1) % h.len()].bass),
                 None => root_bass,
             };
             crate::theory::bass_line(r.bass, low(spec.root), root_bass, second.as_ref().map(|s| low(s[0])), &pcs, next, groove.as_ref().map(|g| &g.kick[..]).unwrap_or(&[]))
@@ -843,8 +848,30 @@ pub fn sketch(spec: &Spec) -> Sketch {
         // the hard styles get a riff instead of a melody: a short cell of scale steps (with the
         // flat second and the tritone-ish sixth), repeated, answered every other bar
         if let Some(r) = roll.filter(|_| spec.lead) {
-            let now = crate::theory::BarChord { first: pcs.clone(), second: second.clone() };
-            for (pitch, at, dur) in crate::theory::melody(r, spec, bar, &now) {
+            let now = crate::theory::BarChord { first: pcs.clone(), second: second.clone(), bass: under };
+            let mut tune = crate::theory::melody(r, spec, bar, &now);
+            // a bar picks up near where the last one left off: the whole bar moves an octave if
+            // that joins them better and keeps it in range
+            if let (Some(was), Some(first)) = (lead.last().map(|n: &Note| n.pitch as i32), tune.first().map(|n| n.0 as i32)) {
+                let floor = 53 - 5 * spec.dark.clamp(-2, 2) as i32;
+                for by in [-12, 12] {
+                    if (first - was).abs() > 7 && (first + by - was).abs() < (first - was).abs() && tune.iter().all(|n| (floor..=floor + 38).contains(&(n.0 as i32 + by))) {
+                        tune.iter_mut().for_each(|n| n.0 = (n.0 as i32 + by) as u8);
+                        break;
+                    }
+                }
+            }
+            // and no leap is wider than an octave
+            let mut was = lead.last().map(|n: &Note| n.pitch);
+            for n in tune.iter_mut() {
+                match was {
+                    Some(w) if n.0 > w + 12 => n.0 -= 12,
+                    Some(w) if n.0 + 12 < w => n.0 += 12,
+                    _ => {}
+                }
+                was = Some(n.0);
+            }
+            for (pitch, at, dur) in tune {
                 lead.push(Note { pitch, start: t0 + sw(at), dur, vel: hum(&mut rng, if at.fract() == 0.0 { 94 } else { 82 }, 7.0) });
             }
         } else if spec.lead && matches!(spec.style, Style::Industrial | Style::Ebm | Style::DarkTechno) {
@@ -1688,9 +1715,15 @@ fn sound_for(phrase: &str) -> (Option<&'static str>, &'static str, String) {
 /// Returns what changed (empty = nothing understood). Each clause ("louder drums, more reverb on
 /// the lead") is its own change, so a move only goes to the part named in its clause.
 pub fn revise(sess: &mut Session, request: &str) -> Vec<String> {
+    // harmony first ("a tritone sub", "ii V I", "richer chords")
+    let (mut known, rest) = crate::harmony::direct(sess, request);
+    let Some(rest) = rest else { return known };
+    let request = rest.as_str();
     // places in the song, complaints and shapes ("the middle drags", "too busy", "a slow burn")
     // the engineer's words first ("muddy", "ghost notes"); what's left of the line goes on
     let (mut mixed, rest) = crate::engineer::direct(sess, request);
+    known.append(&mut mixed);
+    let mut mixed = known;
     let Some(rest) = rest else { return mixed };
     let request = rest.as_str();
     let mut did = crate::shape::direct(sess, request, true);
@@ -2115,6 +2148,7 @@ fn finished(sess: &Session) -> Sketch {
     let mut spec = sess.spec.clone();
     if let Some(r) = spec.roll.as_mut() {
         r.sounds.extend(sess.sounds.clone());
+        r.alone = sess.rest.contains(&"bass") || sess.muted.contains("bass");
     }
     let mut sk = sketch(&spec);
     // a song section: the resting parts drop out, and the last bar or two becomes a fill or a
@@ -2614,6 +2648,7 @@ fn section_session(sess: &Session, plan: &[Section], i: usize, slot: usize) -> S
         // rewritten: chords from elsewhere in the mode, the tune turned another way
         let other = crate::theory::section(sess.spec.roll.as_ref().unwrap_or(r), own.seed, "turn");
         if !r.prog.is_empty() {
+            r.moves.retain(|m| m != crate::harmony::GIVEN);
             r.prog = other.prog;
             r.pace = other.pace;
         }
@@ -2643,6 +2678,10 @@ fn section_session(sess: &Session, plan: &[Section], i: usize, slot: usize) -> S
     // a key change: this section (and the ones after it) up a step
     spec.root = (spec.root + sec.lift) % 12;
     spec.fade = sec.fade;
+    // the bar before a key change pulls into the new key
+    if let (Some(r), Some(next)) = (spec.roll.as_mut(), plan.get(i + 1)) {
+        r.to = (next.lift + 12 - sec.lift) % 12;
+    }
     // the whole section written out once (not a short loop going round), ending in a fill
     // or a build into the next section
     let len = sec.bars.max(1);
@@ -3293,7 +3332,7 @@ mod tests {
     #[test]
     fn lofi_in_d_minor_has_the_right_chords() {
         let sk = sketch(&parse_request("lofi in D minor"));
-        assert_eq!(sk.chords, vec!["Dm7", "Gm7", "A#maj7", "Am7"]);
+        assert_eq!(sk.chords, vec!["Dm7", "Gm7", "Bbmaj7", "Am7"]);
     }
 
     #[test]
@@ -3359,7 +3398,7 @@ mod tests {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(key_from_chords(&v(&["C", "Am", "F", "G"])), (0, false));
         assert_eq!(key_from_chords(&v(&["Am", "F", "C", "G"])), (9, true));
-        assert_eq!(key_from_chords(&v(&["Dm7", "Gm7", "A#maj7", "Am7"])), (2, true));
+        assert_eq!(key_from_chords(&v(&["Dm7", "Gm7", "Bbmaj7", "Am7"])), (2, true));
     }
 
     #[test]

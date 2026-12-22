@@ -77,7 +77,9 @@ pub const HELP: &str = "say it in plain words:\n\
   it's muddy · too boomy · I can't hear the lead · make it wider · more air\n\
   more creative flavor · add ghost notes · double the lead · stutter the chords\n\
   give me two versions · pick B · I love this · I hate the bass · what's my taste\n\
-  why does this chord work · explain the bass · what scale is this\n\
+  richer chords · add a tritone sub · reharmonize it · add a key change · plagal cadence\n\
+  change the chords to Am F C E7 · use ii V I · make the melody ache · use slash chords\n\
+  what is a secondary dominant · why does this chord work · explain the bass · what scale is this\n\
   study C:\\music\\song.mp3 · make a song like the reference · learn the sounds\n\
   listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
   build on what I'm playing · jam with me · stop jamming · what note is this · stop";
@@ -165,6 +167,10 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     if let Some(what) = crate::reference::asked(q) {
         return Intent::Study(what);
     }
+    // "what is a tritone sub": answered in the open song's key, or in C
+    if crate::teach::is_term(&l) {
+        return Intent::Teach(q.to_string());
+    }
     if has_session {
         if let Some((up, part)) = crate::taste::thumb_words(&l) {
             return Intent::Thumb { up, part };
@@ -189,7 +195,7 @@ pub fn route(q: &str, has_session: bool) -> Intent {
         let elsewhere = l.starts_with("remember") || l.starts_with("forget") || has(&["jam", "timeline", "arrangement", "into a song", "make it a song", "the mix", "my mix", "listen", "play the", "play my", "what i'm playing", "my loop"]);
         // the engineer's words ("the mix is muddy", "add ghost notes")
         let question = q.ends_with('?') || ["how ", "what ", "why ", "is ", "does ", "remember", "forget"].iter().any(|w| l.starts_with(w));
-        if !another_one && !question && !crate::brief::is_song_brief(q) && Session::load().is_some_and(|s| crate::engineer::is_mine(q, &s)) {
+        if !another_one && !question && !crate::brief::is_song_brief(q) && Session::load().is_some_and(|s| crate::harmony::is_mine(q, &s) || crate::engineer::is_mine(q, &s)) {
             return Intent::Change(q.to_string());
         }
         if !another_one && !elsewhere && !crate::brief::is_song_brief(q) && crate::shape::wants_new(q, true).is_none() {
@@ -231,6 +237,11 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     }
     if has(&["stop jamming", "stop the jam", "jam off"]) {
         return Intent::Jam("off".into());
+    }
+    // "a synthwave song: i VI III VII", without a verb
+    let song = ["song", "track", "tune"].iter().any(|w| l.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w));
+    if (l.starts_with("a ") || l.starts_with("an ")) && song && !l.ends_with('?') && (crate::lingo::genre(&l).is_some() || Style::parse(&l).is_some()) {
+        return Intent::Song(q.to_string());
     }
     // one word: a beat, or a song
     let bare = l.trim_matches(|c: char| !c.is_alphanumeric());
@@ -297,8 +308,8 @@ fn learned_note(leaned: &[String]) -> String {
 }
 
 /// One take of a request, ready to build.
-struct Take {
-    spec: producer::Spec,
+pub(crate) struct Take {
+    pub(crate) spec: producer::Spec,
     sounds: std::collections::BTreeMap<String, String>,
     brief: crate::brief::Brief,
     leaned: Vec<String>,
@@ -308,7 +319,7 @@ struct Take {
 
 /// Compose a take: what the words say, then fresh randomness (and the sky) for everything they
 /// leave open, rolled again while it's too much like a recent take.
-fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fingerprint]) -> Take {
+pub(crate) fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fingerprint]) -> Take {
     // of a few takes, the one nearest your taste
     let taste = crate::taste::load();
     crate::taste::best(&taste, &mut theory::Rand(theory::fresh()), || take(req, song, sky_now, recent), |t| crate::taste::features(&t.spec, &t.sounds, None))
@@ -550,6 +561,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
                 Ok(crate::taste::load().describe())
             }
         }
+        Intent::Teach(q) if Session::load().is_none() => Ok(crate::teach::in_c(&q)),
         Intent::Teach(q) => {
             let Some(sess) = Session::load() else { return Some(no_sketch()) };
             // "this chord" is the one playing, if it's playing
@@ -821,13 +833,21 @@ mod tests {
     }
 
     #[test]
+    fn a_song_needs_no_verb() {
+        for q in ["a synthwave song: i VI III VII", "a jazz tune in F", "a deep house track"] {
+            assert!(matches!(super::route(q, false), super::Intent::Song(_)), "{q}");
+        }
+        assert!(matches!(super::route("what is a tritone sub?", false), super::Intent::Teach(_)));
+    }
+
+    #[test]
     fn the_words_still_win_over_the_roll() {
         for t in twenty("a lofi song in D minor at 82 bpm, dorian", true) {
             assert_eq!((t.spec.style, t.spec.root, t.spec.minor, t.spec.bpm), (Style::Lofi, 2, true, 82.0));
             assert_eq!(t.spec.roll.as_ref().unwrap().mode, theory::Mode::Dorian);
         }
         for t in twenty("write a pop song in C major: ii V I vi, intro, verse, chorus, bridge, chorus, outro", true) {
-            assert!(t.spec.roll.as_ref().unwrap().prog.is_empty() && t.spec.prog.is_some());
+            assert_eq!(t.spec.roll.as_ref().unwrap().prog, "ii V I vi");
             assert_eq!(t.spec.form.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["intro", "verse", "chorus", "bridge", "chorus", "outro"]);
         }
         for t in twenty("a 3-minute lofi song", true) {

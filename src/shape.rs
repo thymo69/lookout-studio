@@ -881,7 +881,7 @@ fn clause(sess: &mut Session, plan: &mut Vec<Section>, t: &str, last: &mut Optio
             if has(t, &["add", "new", "write", "give me", "make a", "put in", "put a"]) {
                 return did;
             }
-            return vec![format!("no {} in this song (say \"add a {}\" for one)", name.trim_start_matches("the "), name.rsplit(' ').next().unwrap_or("bridge").trim_end_matches('s'))];
+            return vec![format!("no {} in this song (say \"add a {}\" for one)", name.trim_start_matches("the "), name.rsplit(' ').next().map(|w| if w == "chorus" { w } else { w.trim_end_matches('s') }).unwrap_or("bridge"))];
         }
         *last = at.clone();
     }

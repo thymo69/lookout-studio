@@ -363,7 +363,7 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
 
     // ---- the progression
     if let Some(ns) = numerals(text) {
-        let scale = spec.style.scale(spec.minor);
+        // (the take plays them exactly as written, `harmony::give`; these are the plain degrees)
         let mut prog = [0usize; 4];
         for k in 0..4 {
             prog[k] = match ns.len() {
@@ -376,24 +376,6 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
         spec.heard = None;
         let shown: Vec<String> = text.split(|c: char| c.is_whitespace() || c == ',').filter(|x| numerals(&format!("{x} {x}")).is_some()).take(ns.len()).map(|x| x.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '♭').to_string()).collect();
         b.heard.push(format!("progression {}", if shown.is_empty() { "as written".into() } else { shown.join(" ") }));
-        if ns.len() > 4 {
-            b.unmet.push(format!("a section loops four chords: the first four of your {}", ns.len()));
-        }
-        // the key's own chords: an upper-case V in minor plays minor here
-        let bad: Vec<String> = ns
-            .iter()
-            .filter(|(d, upper)| {
-                let third = (scale[(d + 2) % 7] + 12 - scale[*d]) % 12;
-                *upper != (third == 4)
-            })
-            .map(|(d, upper)| {
-                let n = ["i", "ii", "iii", "iv", "v", "vi", "vii"][*d];
-                if *upper { n.to_uppercase() } else { n.to_string() }
-            })
-            .collect();
-        if !bad.is_empty() {
-            b.unmet.push(format!("{} played with the key's own chord quality (no borrowed chords yet)", bad.join(", ")));
-        }
     } else if let Some(names) = chord_names(text) {
         if key_given.is_none() {
             let (r, m) = producer::key_from_chords(&names);
@@ -781,7 +763,7 @@ mod tests {
     fn numerals_and_chord_names_become_the_progression() {
         let (s, b) = brief("jazzy lofi in Bb minor using a ii-V-i progression");
         assert_eq!(s.prog, Some([1, 4, 0, 0]));
-        assert!(b.report().contains("V played with the key's own chord quality"), "{}", b.report());
+        assert!(b.report().contains("progression ii-V-i"), "{}", b.report());
         let (s, _) = brief("pop in C major, I V vi IV");
         assert_eq!(s.prog, Some([0, 4, 5, 3]));
         // "I" alone is a pronoun

@@ -5,6 +5,7 @@
 //! out too much like a recent one is rolled again.
 
 use crate::genres::{craft, hits};
+use crate::harmony;
 use crate::producer::{Part, Section, Spec, Style};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -54,12 +55,14 @@ pub enum Mode {
     Dorian,
     Phrygian,
     HarmonicMinor,
+    MelodicMinor,
+    PhrygianDominant,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 7] = [Mode::Ionian, Mode::Mixolydian, Mode::Lydian, Mode::Aeolian, Mode::Dorian, Mode::Phrygian, Mode::HarmonicMinor];
+    pub const ALL: [Mode; 9] = [Mode::Ionian, Mode::Mixolydian, Mode::Lydian, Mode::Aeolian, Mode::Dorian, Mode::Phrygian, Mode::HarmonicMinor, Mode::MelodicMinor, Mode::PhrygianDominant];
     pub fn minor(self) -> bool {
-        matches!(self, Mode::Aeolian | Mode::Dorian | Mode::Phrygian | Mode::HarmonicMinor)
+        matches!(self, Mode::Aeolian | Mode::Dorian | Mode::Phrygian | Mode::HarmonicMinor | Mode::MelodicMinor)
     }
     pub fn scale(self) -> [u8; 7] {
         match self {
@@ -70,6 +73,8 @@ impl Mode {
             Mode::Dorian => [0, 2, 3, 5, 7, 9, 10],
             Mode::Phrygian => [0, 1, 3, 5, 7, 8, 10],
             Mode::HarmonicMinor => [0, 2, 3, 5, 7, 8, 11],
+            Mode::MelodicMinor => [0, 2, 3, 5, 7, 9, 11],
+            Mode::PhrygianDominant => [0, 1, 4, 5, 7, 8, 10],
         }
     }
     pub fn name(self) -> &'static str {
@@ -81,17 +86,19 @@ impl Mode {
             Mode::Dorian => "dorian",
             Mode::Phrygian => "phrygian",
             Mode::HarmonicMinor => "harmonic minor",
+            Mode::MelodicMinor => "melodic minor",
+            Mode::PhrygianDominant => "phrygian dominant",
         }
     }
     /// The chord that pulls home in this mode.
-    fn pull(self) -> &'static str {
+    pub fn pull(self) -> &'static str {
         match self {
-            Mode::Ionian | Mode::Lydian | Mode::Aeolian | Mode::HarmonicMinor => "V",
+            Mode::Ionian | Mode::Lydian | Mode::Aeolian | Mode::HarmonicMinor | Mode::MelodicMinor => "V",
             Mode::Mixolydian | Mode::Dorian => "bVII",
-            Mode::Phrygian => "bII",
+            Mode::Phrygian | Mode::PhrygianDominant => "bII",
         }
     }
-    fn home(self) -> &'static str {
+    pub fn home(self) -> &'static str {
         if self.minor() { "i" } else { "I" }
     }
     /// Progressions that belong to the mode, some with chords from outside it: numerals count
@@ -112,46 +119,18 @@ impl Mode {
             Mode::Dorian => &["i IV i IV", "i bIII IV i", "i bVII IV i", "i ii bIII IV", "i IV bVII i", "i v IV i", "bIII IV i i"],
             Mode::Phrygian => &["i bII i bII", "i bII bIII bII", "i bvii bII i", "i bIII bII i", "i bVI bII i", "bVI bvii bII i"],
             Mode::HarmonicMinor => &["i iv V i", "i bVI V i", "i ii° V i", "i bVI ii° V", "i bII V i", "i iv bVI V", "i V i iv", "i bIII bVI V"],
+            Mode::MelodicMinor => &["i IV V i", "i ii V i", "i IV i V", "i bIII IV V", "i ii bIII V"],
+            Mode::PhrygianDominant => &["I bII I bII", "I bII bvii I", "I iv bII I", "I bVI bII I", "I bII iv bII"],
         }
     }
 }
 
 /// A numeral as (semitones above the tonic, triad): "bVI" = (8, major), "V/vi" = (4, major).
 pub fn numeral(s: &str) -> Option<(u8, [u8; 3])> {
-    if let Some((of, target)) = s.split_once('/') {
-        let (t, _) = numeral(target)?;
-        let (o, q) = numeral(of)?;
-        return Some(((t + o) % 12, q));
-    }
-    let (flat, rest) = match s.strip_prefix('b') {
-        Some(r) => (1, r),
-        None => (0, s),
-    };
-    let (core, dim) = match rest.strip_suffix('°') {
-        Some(r) => (r, true),
-        None => (rest, false),
-    };
-    let deg = ["i", "ii", "iii", "iv", "v", "vi", "vii"].iter().position(|n| *n == core.to_lowercase())?;
-    let semis = ([0u8, 2, 4, 5, 7, 9, 11][deg] + 12 - flat) % 12;
-    let q = if dim { [0, 3, 6] } else if core.chars().all(|c| c.is_uppercase()) { [0, 4, 7] } else { [0, 3, 7] };
-    Some((semis, q))
-}
-
-/// A numeral in a key as pitch classes, root first; `sevenths` adds the seventh that fits.
-fn chord(n: &str, root: u8, mode: Mode, sevenths: bool, fifths: bool) -> Vec<u8> {
-    let (semis, q) = numeral(n).unwrap_or((0, [0, 3, 7]));
-    let r = (root + semis) % 12;
-    if fifths {
-        return vec![r, (r + 7) % 12];
-    }
-    let mut v: Vec<u8> = q.iter().map(|x| (r + x) % 12).collect();
-    if sevenths {
-        // a dominant takes the flat seventh; other major chords whichever the mode has
-        let dominant = n.contains('/') || semis == 7;
-        let major7 = q[1] == 4 && !dominant && mode.scale().contains(&((semis + 11) % 12));
-        v.push((r + if major7 { 11 } else { 10 }) % 12);
-    }
-    v
+    let semis = harmony::read(s)?.semis;
+    let v = harmony::notes(s, 0, Mode::Ionian, 0, false);
+    let at = |i: usize| (v[i] + 12 - semis) % 12;
+    Some((semis, [0, at(1), if v.len() > 2 { at(2) } else { 7 }]))
 }
 
 /// One bar's harmony: its chord, and a second one from beat 3 when the chords move faster.
@@ -159,6 +138,14 @@ fn chord(n: &str, root: u8, mode: Mode, sevenths: bool, fifths: bool) -> Vec<u8>
 pub struct BarChord {
     pub first: Vec<u8>,
     pub second: Option<Vec<u8>>,
+    /// the note under the first chord: its root, or its third in an inversion
+    pub bass: u8,
+}
+
+impl BarChord {
+    fn new(first: Vec<u8>, second: Option<Vec<u8>>) -> BarChord {
+        BarChord { bass: first[0], first, second }
+    }
 }
 
 /// Every musical choice behind one take. Saved with the session, so changes keep its character.
@@ -205,6 +192,27 @@ pub struct Roll {
     /// the production touches played into it (`engineer::TOUCHES`)
     #[serde(default)]
     pub touches: Vec<String>,
+    /// how far the chords reach: 1 sevenths, 2 ninths, 3 elevenths and thirteenths
+    #[serde(default)]
+    pub color: u8,
+    /// the substitutions made in every section's chords (`harmony::MOVES`)
+    #[serde(default)]
+    pub moves: Vec<String>,
+    /// how a section gets home (`harmony::CLOSES`)
+    #[serde(default)]
+    pub close: u8,
+    /// the bass takes a chord's third where that makes it move by step
+    #[serde(default)]
+    pub slash: bool,
+    /// the tune leans on the note above before it lands
+    #[serde(default)]
+    pub lean: bool,
+    /// the next section is this many semitones up: the last bar pulls there
+    #[serde(default)]
+    pub to: u8,
+    /// no bass under the chords: they keep their roots
+    #[serde(default)]
+    pub alone: bool,
 }
 
 /// The chords of a clip, bar by bar, or None when the words, the player or an older session
@@ -214,31 +222,34 @@ pub fn harmony(spec: &Spec) -> Option<Vec<BarChord>> {
     if spec.heard.is_some() || spec.prog.is_some() {
         return None;
     }
-    let ch = |n: &str| chord(n, spec.root, r.mode, r.sevenths, spec.style.fifths());
-    let c: Vec<Vec<u8>> = r.prog.split_whitespace().map(ch).collect();
-    let one = |v: &Vec<u8>| BarChord { first: v.clone(), second: None };
+    let ch = |n: &str| harmony::notes(n, spec.root, r.mode, harmony::level(r), spec.style.fifths());
+    let c: Vec<Vec<u8>> = harmony::numerals(r).iter().map(|n| ch(n)).collect();
+    let one = |v: &Vec<u8>| BarChord::new(v.clone(), None);
     let turn: Vec<BarChord> = match r.pace {
         1 => c.iter().flat_map(|v| [one(v), one(v)]).collect(),
-        2 => c.chunks(2).map(|p| BarChord { first: p[0].clone(), second: p.get(1).cloned() }).collect(),
-        3 if c.len() == 4 => vec![one(&c[0]), one(&c[1]), BarChord { first: c[2].clone(), second: Some(c[3].clone()) }, one(&c[3])],
+        2 => c.chunks(2).map(|p| BarChord::new(p[0].clone(), p.get(1).cloned())).collect(),
+        3 if c.len() == 4 => vec![one(&c[0]), one(&c[1]), BarChord::new(c[2].clone(), Some(c[3].clone())), one(&c[3])],
         _ => c.iter().map(one).collect(),
     };
     let mut bars: Vec<BarChord> = (0..spec.bars).map(|b| turn[(b + spec.shift) % turn.len()].clone()).collect();
     let n = bars.len();
-    if n >= 4 {
-        match r.cadence {
-            // wabi-sabi: the way home is started and not finished
-            1 if r.wabi => {
-                bars[n - 2] = one(&ch(r.mode.pull()));
-                bars[n - 1] = one(&ch(if spec.minor { "bVI" } else { "vi" }));
-            }
-            1 => {
-                bars[n - 2] = one(&ch(r.mode.pull()));
-                bars[n - 1] = one(&ch(r.mode.home()));
-            }
-            2 => bars[n - 1] = one(&ch(r.mode.pull())),
-            _ => {}
+    let mut end = n;
+    if n >= 4 && r.cadence > 0 {
+        // wabi-sabi: the way home is started and not finished
+        let close = if r.wabi && r.cadence == 1 { 6 } else { r.close };
+        for (i, bar) in harmony::cadence(r.mode, close, r.cadence == 1).iter().enumerate().filter(|x| !x.1.is_empty()) {
+            bars[n - 2 + i] = BarChord::new(ch(bar[0]), bar.get(1).map(|x| ch(x)));
+            end = end.min(n - 2 + i);
         }
+    }
+    if r.to > 0 && n >= 2 {
+        // the next section is in another key: its own fifth chord opens the door
+        let there = |x: &str| harmony::notes(x, spec.root + r.to, r.mode, harmony::level(r).max(1), spec.style.fifths());
+        bars[n - 1] = BarChord::new(there("V7sus4"), Some(there("V")));
+        end = end.min(n - 1);
+    }
+    if r.slash {
+        harmony::invert(&mut bars, 1, end);
     }
     Some(bars)
 }
@@ -412,7 +423,8 @@ pub fn bass_line(kind: u8, tonic: u8, root: u8, second: Option<u8>, chord: &[u8]
         // walking: root, a chord tone, the root (or the second chord's), then a step into the next
         2 => {
             let up = |pc: u8| root + (pc + 12 - root % 12) % 12;
-            let mid = up(*chord.get(1).unwrap_or(&chord[0]));
+            // (over an inversion the third is in the bass already: the root is the chord tone)
+            let mid = up(*chord.get(1).filter(|x| **x != root % 12).unwrap_or(&chord[0]));
             let lead_in = if next > at(3.0) { next - 1 } else { next + 1 };
             vec![(root, 0.0, 0.9), (mid, 1.0, 0.9), (second.unwrap_or(up(*chord.get(2).unwrap_or(&chord[0]))), 2.0, 0.9), (lead_in, 3.0, 0.9)]
         }
@@ -451,12 +463,13 @@ fn motif(r: &mut Rand) -> Vec<(f32, f32, i8)> {
 /// comes to rest: on the fifth in the first phrase (a question), on the root in the next (the
 /// answer). Notes on beats 1 and 3, and long ones, are chord tones; the rest move by scale.
 pub fn melody(r: &Roll, spec: &Spec, bar: usize, chords: &BarChord) -> Vec<(u8, f32, f32)> {
-    let scale = spec.scale();
     let d = spec.dark.clamp(-2, 2) as i32;
     let (lo, hi) = (62 - 5 * d, 88 - 5 * d);
     let tonic = 60 + spec.root as i32;
     let centre = 72 - 5 * d;
     let at_chord = |t: f32| if t >= 2.0 { chords.second.as_ref().unwrap_or(&chords.first) } else { &chords.first };
+    // each chord bends the scale to fit it: over G7 in C minor the tune plays B, not B flat
+    let scale_at = |t: f32| harmony::over(spec.scale(), spec.root, at_chord(t));
     let snap = |p: i32, pcs: &[u8]| (0..=6).flat_map(|k| [p - k, p + k]).find(|q| pcs.contains(&((q.rem_euclid(12)) as u8))).unwrap_or(p);
     let fit = |mut p: i32| {
         while p > hi {
@@ -465,16 +478,37 @@ pub fn melody(r: &Roll, spec: &Spec, bar: usize, chords: &BarChord) -> Vec<(u8, 
         while p < lo {
             p += 12;
         }
-        p as u8
+        p
+    };
+    // the next note of the scale above or below
+    let beside = |p: i32, dir: i32, t: f32| {
+        let s = scale_at(t);
+        (1..=3).map(|k| p + dir * k).find(|q| s.iter().any(|x| (tonic + x - q).rem_euclid(12) == 0)).unwrap_or(p + dir * 2)
     };
     let phrase = bar % 4;
     if phrase == 3 || bar + 1 == spec.bars {
-        let pcs = at_chord(0.0);
-        let answered = (bar / 4) % 2 == 1 || bar + 1 == spec.bars;
-        let goal = if answered { pcs[0] } else { *pcs.get(2).unwrap_or(&pcs[pcs.len() - 1]) };
-        let end = snap(centre, &[goal]);
-        let last = if let Some(s) = &chords.second { snap(centre, s) } else { end };
-        return vec![(fit(snap(centre + 3, pcs)), 0.0, 0.9), (fit(end), 1.0, 0.9), (fit(last), 2.0, 1.8)];
+        let last_bar = bar + 1 == spec.bars;
+        let home = if last_bar { r.cadence != 2 } else { (bar / 4) % 2 == 1 };
+        let pcs = at_chord(2.0);
+        // home rests on the root; a question stops on the third or fifth
+        let goal = if home { pcs[0] } else { *pcs.get(if r.answer % 2 == 0 { 2 } else { 1 }).unwrap_or(&pcs[pcs.len() - 1]) };
+        let end = fit(snap(centre, &[goal]));
+        // it gets there by step, from above or below
+        let dir = if r.answer < 2 { 1 } else { -1 };
+        let near = beside(end, dir, 0.0);
+        let start = snap(end + 4 * dir, at_chord(0.0));
+        let mut v: Vec<(i32, f32, f32)> = match r.motif.len() % 3 {
+            0 => vec![(start, 0.0, 0.9), (near, 1.0, 0.9)],
+            1 => vec![(start, 0.0, 1.4), (near, 1.5, 0.45)],
+            _ => vec![(start, 0.0, 0.7), (beside(near, dir, 0.0), 0.75, 0.7), (near, 1.5, 0.45)],
+        };
+        if r.lean && home {
+            // the last note is held off: the one above sounds first, then gives way
+            v.extend([(beside(end, 1, 2.0), 2.0, 0.95), (end, 3.0, 0.95)]);
+        } else {
+            v.push((end, 2.0, 1.8));
+        }
+        return v.into_iter().map(|(p, at, d)| (p.clamp(50, 100) as u8, at, d)).collect();
     }
     // near the end of the section the phrase reaches its highest
     let climax = bar + 2 == spec.bars || bar + 3 == spec.bars && phrase == 2;
@@ -486,24 +520,42 @@ pub fn melody(r: &Roll, spec: &Spec, bar: usize, chords: &BarChord) -> Vec<(u8, 
         + if r.treat == 3 { 2 } else { 0 };
     let flip = (phrase == 1 && r.answer == 3) != (r.treat == 1);
     let near = (0..=6).flat_map(|k| [centre - k, centre + k]).find(|p| at_chord(0.0).contains(&(p.rem_euclid(12) as u8))).unwrap_or(centre);
+    let step = |k: i32, t: f32| tonic + 12 * k.div_euclid(7) + scale_at(t)[k.rem_euclid(7) as usize];
     // the nearest scale step to the phrase's centre, so the contour is counted in scale steps
-    let base = (-14i32..21).min_by_key(|k| (tonic + 12 * k.div_euclid(7) + scale[k.rem_euclid(7) as usize] as i32 - near).abs()).unwrap_or(0);
-    r.motif
-        .iter()
-        .filter_map(|&(at, dur, st)| {
-            let (at, dur) = if r.treat == 2 { (at * 2.0, dur * 2.0) } else { (at, dur) };
-            if at >= 4.0 {
-                return None;
+    let base = (-14i32..21).min_by_key(|k| (step(*k, 0.0) - near).abs()).unwrap_or(0);
+    // the contour turns around the phrase's centre, however lopsided the motif
+    let mid = (r.motif.iter().map(|m| m.2).max().unwrap_or(0) + r.motif.iter().map(|m| m.2).min().unwrap_or(0)) as i32 / 2;
+    let mut out: Vec<(i32, f32, f32)> = Vec::new();
+    for &(at, dur, st) in &r.motif {
+        let st = st as i32 - mid;
+        let (at, dur) = if r.treat == 2 { (at * 2.0, dur * 2.0) } else { (at, dur) };
+        if at >= 4.0 {
+            continue;
+        }
+        let k = base + if flip { -st } else { st } + shift;
+        let mut p = step(k, at);
+        if at == 0.0 || at == 2.0 || dur >= 1.0 {
+            p = snap(p, at_chord(at));
+        }
+        p = fit(p);
+        // folding into range must not turn a step into a leap
+        if let Some(was) = out.last().map(|x| x.0) {
+            for by in [-12, 12] {
+                if (p + by - was).abs() < (p - was).abs() && (p - was).abs() > 7 && (lo..=hi).contains(&(p + by)) {
+                    p += by;
+                }
             }
-            let k = base + if flip { -(st as i32) } else { st as i32 } + shift;
-            let mut p = tonic + 12 * k.div_euclid(7) + scale[k.rem_euclid(7) as usize] as i32;
-            if at == 0.0 || at == 2.0 || dur >= 1.0 {
-                p = snap(p, at_chord(at));
-            }
-            let dur = if stabby(spec.style) { dur.min(0.4) } else { dur.min(4.0 - at) };
-            Some((fit(p), at, dur))
-        })
-        .collect()
+        }
+        let dur = if stabby(spec.style) { dur.min(0.4) } else { dur.min(4.0 - at) };
+        // an appoggiatura on the third bar's long note: the step above, falling into place
+        if r.lean && phrase == 2 && at > 0.0 && dur >= 0.9 && (at >= 2.0 || chords.second.is_none()) {
+            out.push((beside(p, 1, at), at, dur / 2.0));
+            out.push((p, at + dur / 2.0, dur / 2.0));
+        } else {
+            out.push((p, at, dur));
+        }
+    }
+    out.into_iter().map(|(p, at, d)| (p as u8, at, d)).collect()
 }
 
 fn dance(s: Style) -> bool {
@@ -635,7 +687,9 @@ pub fn roll_frame(spec: &mut Spec, given: Given, song: bool, genre: Option<&str>
 /// A mode the words name or suggest.
 pub fn mode_in(text: &str) -> Option<Mode> {
     let t = text.to_lowercase();
-    Mode::ALL.into_iter().filter(|m| !matches!(m, Mode::Ionian | Mode::Aeolian)).find(|m| t.contains(m.name())).or(t.contains("aeolian").then_some(Mode::Aeolian)).or(t.contains("ionian").then_some(Mode::Ionian))
+    // the longest name wins: "phrygian dominant" isn't phrygian
+    let named = Mode::ALL.into_iter().filter(|m| !matches!(m, Mode::Ionian | Mode::Aeolian) && t.contains(m.name())).max_by_key(|m| m.name().len());
+    named.or(t.contains("aeolian").then_some(Mode::Aeolian)).or(t.contains("ionian").then_some(Mode::Ionian))
 }
 
 fn mood_mode(t: &str, minor: bool) -> Option<Mode> {
@@ -656,6 +710,9 @@ fn mood_mode(t: &str, minor: bool) -> Option<Mode> {
         }
         if has(&["bluesy", "funky", "swagger", "road trip", "laid back", "laid-back"]) {
             return Some(Mode::Mixolydian);
+        }
+        if has(&["exotic", "spanish", "flamenco", "desert", "middle eastern"]) {
+            return Some(Mode::PhrygianDominant);
         }
     }
     None
@@ -682,7 +739,9 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
     } });
     spec.minor = mode.minor();
     let pool = progressions(genre.unwrap_or(""), mode);
-    let prog = if given { "" } else { r.pick(&pool) };
+    // half the time a progression of its own, unless the genre lives on a vamp
+    let still = c.is_some_and(|c| c.progs.iter().map(|p| p.split(' ').collect::<std::collections::BTreeSet<_>>().len()).sum::<usize>() * 2 <= c.progs.len() * 5);
+    let prog = if given { String::new() } else if !still && r.chance(if c.is_some() { 45 } else { 60 }) { harmony::compose(mode, r) } else { r.pick(&pool).to_string() };
     let short = spec.bars < 8;
     let pace = if prog.split(' ').count() > 4 { if short { 2 } else { r.pick(&[0, 2]) } } else if short { r.pick(&[0, 0, 2, 3]) } else { r.pick(&[0, 0, 0, 1, 2, 3]) };
     let grooves = grooves(spec.style).len();
@@ -704,7 +763,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
     };
     spec.roll = Some(Roll {
         mode,
-        prog: prog.into(),
+        prog,
         pace,
         sevenths: match c {
             Some(c) => c.sevenths,
@@ -725,7 +784,17 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         genre: genre.unwrap_or("").into(),
         wabi,
         touches: Vec::new(),
+        color: 0,
+        moves: Vec::new(),
+        close: 0,
+        slash: false,
+        lean: false,
+        to: 0,
+        alone: false,
     });
+    // chords written out in the words are played as written
+    harmony::give(spec, text, true);
+    harmony::colour(spec, text, genre);
     let touches = crate::engineer::roll(spec, &t);
     spec.roll.as_mut().unwrap().touches = touches;
 }
@@ -795,7 +864,9 @@ pub fn another_sound(spec: &Spec, part: &str) -> Option<String> {
 pub fn set_mode(spec: &mut Spec, m: Mode) {
     let Some(r) = spec.roll.as_mut() else { return };
     // (a genre's own progressions belong to its usual mode, so not those)
-    (r.mode, r.prog) = (m, Rand(fresh()).pick(m.progressions()).into());
+    let mut d = Rand(fresh());
+    (r.mode, r.prog) = (m, if d.chance(50) { d.pick(m.progressions()).into() } else { harmony::compose(m, &mut d) });
+    r.moves.clear();
     spec.minor = m.minor();
     spec.prog = None;
 }
@@ -805,9 +876,13 @@ pub fn reroll(spec: &mut Spec, text: &str) {
     if let Some(old) = spec.roll.take() {
         // a genre named now, or the one it had if it still fits the style
         let genre = crate::lingo::genre(text).map(|g| g.names[0]).or_else(|| crate::lingo::genre(&old.genre).filter(|g| g.base == spec.style).map(|g| g.names[0]));
-        roll_music(spec, text, old.form, genre, &BTreeMap::new(), &played(&recent()), &mut Rand(fresh()));
+        roll_music(spec, text, old.form.clone(), genre, &BTreeMap::new(), &played(&recent()), &mut Rand(fresh()));
         if old.wabi {
             set_wabi(spec, true);
+        }
+        // your own chords stay yours
+        if let Some(r) = spec.roll.as_mut().filter(|r| harmony::given(&old) && !harmony::given(r) && r.mode.minor() == old.mode.minor()) {
+            (r.mode, r.prog, r.moves) = (old.mode, old.prog, old.moves);
         }
         remember(&fingerprint(spec));
     }
@@ -834,14 +909,17 @@ pub fn fx(n: u8, part: &str) -> Option<&'static [&'static str]> {
 /// what it does with the motif.
 pub fn section(roll: &Roll, seed: u64, kind: &str) -> Roll {
     let mut s = roll.clone();
-    let mut r = Rand(seed ^ kind.bytes().fold(3u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64)));
-    if !matches!(kind, "verse" | "intro" | "outro" | "solo") && !s.prog.is_empty() {
+    // (the verse's chords are in the dice: new ones there are new ones everywhere)
+    let mut r = Rand(seed ^ kind.bytes().chain(roll.prog.bytes()).fold(3u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64)));
+    if !matches!(kind, "verse" | "intro" | "outro" | "solo") && !s.prog.is_empty() && !harmony::given(roll) {
         let mut others = progressions(&roll.genre, roll.mode);
         others.retain(|p| *p != roll.prog);
         if others.is_empty() {
             others = roll.mode.progressions().iter().copied().filter(|p| *p != roll.prog).collect();
         }
-        s.prog = r.pick(&others).into();
+        // a song that wrote its own verse writes its own chorus
+        let composed = !progressions(&roll.genre, roll.mode).contains(&roll.prog.as_str());
+        s.prog = if composed { (0..20).map(|_| harmony::compose(roll.mode, &mut r)).find(|p| *p != roll.prog).unwrap_or_else(|| others[0].into()) } else { r.pick(&others).into() };
         if s.prog.split(' ').count() > 4 && s.pace != 2 {
             s.pace = 0;
         }
@@ -856,6 +934,10 @@ pub fn section(roll: &Roll, seed: u64, kind: &str) -> Roll {
         "verse" => (2, 0),
         _ => (0, 0),
     };
+    // chords given in words are played as given; only the very end may come home
+    if harmony::given(roll) && kind != "outro" {
+        s.cadence = 0;
+    }
     if matches!(kind, "chorus" | "drop") {
         s.comp = roll.comp.wrapping_add(1);
     }
@@ -954,12 +1036,16 @@ pub fn describe(spec: &Spec) -> String {
     let Some(r) = &spec.roll else { return String::new() };
     let mut v = vec![format!("{} {}, {:.0} BPM", crate::producer::spell(crate::producer::NAMES[spec.root as usize % 12], spec.flat_key()), r.mode.name(), spec.bpm)];
     if !r.prog.is_empty() {
-        v.push(format!("{} ({})", r.prog, ["a chord a bar", "each held two bars", "two a bar", "speeding up in the third bar"][r.pace as usize % 4]));
+        v.push(format!("{} = {} ({})", harmony::numerals(r).join(" "), harmony::named(spec), ["a chord a bar", "each held two bars", "two a bar", "speeding up in the third bar"][r.pace as usize % 4]));
     }
     if !spec.form.is_empty() {
         v.push(format!("{}{}", if r.form.is_empty() { String::new() } else { format!("{}: ", r.form) }, spec.form.iter().map(|s| format!("{} {}", s.kind, s.bars)).collect::<Vec<_>>().join(" · ")));
     }
     v.push(["the style's own bass line", "a pedal bass", "a walking bass", "bass locked to the kick", "a tresillo bass"][r.bass as usize % 5].into());
+    v.extend(harmony::MOVES.iter().filter(|m| r.moves.iter().any(|x| x == m.name)).map(|m| m.says.split(':').next().unwrap_or(m.says).to_string()));
+    if r.slash {
+        v.push("inversions in the bass".into());
+    }
     v.push(if r.voicing == 1 { "open voicings" } else { "close voicings" }.into());
     v.push(format!("groove {}", r.groove + 1));
     let on = |p: &str| r.sounds.get(p).map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string());
@@ -1029,8 +1115,14 @@ mod tests {
         for s in specs() {
             let h = harmony(&s).unwrap();
             for (bar, c) in h.iter().enumerate() {
-                for (p, at, dur) in melody(s.roll.as_ref().unwrap(), &s, bar, c) {
+                let tune = melody(s.roll.as_ref().unwrap(), &s, bar, c);
+                for (i, &(p, at, dur)) in tune.iter().enumerate() {
                     let pcs = if at >= 2.0 { c.second.as_ref().unwrap_or(&c.first) } else { &c.first };
+                    // a leaning note falls by step onto a chord tone straight after
+                    let leans = s.roll.as_ref().unwrap().lean && tune.get(i + 1).is_some_and(|n| n.0 < p && p - n.0 <= 3 && pcs.contains(&(n.0 % 12)));
+                    if leans {
+                        continue;
+                    }
                     if at == 0.0 || at == 2.0 {
                         assert!(pcs.contains(&(p % 12)), "{} at {at}", p);
                     } else {

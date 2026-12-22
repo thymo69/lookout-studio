@@ -34,6 +34,7 @@ mod automation;
 mod brief;
 mod lingo;
 mod theory;
+mod harmony;
 mod genres;
 mod palette;
 mod ears;
