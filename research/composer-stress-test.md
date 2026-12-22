@@ -130,6 +130,37 @@ carry chord tones, that voices move smoothly and that sections end on their cade
 Still open: chords written in the words use the key's own chord qualities; automation curves vary
 only through the seed, as before; drum and bass effects stay the style's own.
 
+## Third round: editing a song, and a wider palette
+
+"It loops or takes ages after a song, and it can hardly edit one." Reproduced with a stand-in for
+Live (`bench/fake-live.py`, which keeps tracks, clips and the timeline and answers at a fixed
+speed), old build against new:
+
+| Asked after a song | Before | Now |
+|---|---|---|
+| "make it darker" | 1 section of 6 rewritten, that scene fired and left looping, timeline out of date | every section and the timeline, no scene fired |
+| "make the song busier" | a brand-new song in another style | the song made busier |
+| "louder drums" | the verse built again | the mixer moves, no clip rewritten |
+| "add a bridge" | a loose scene | a bridge in the song, before the outro |
+| making the song | 37 s, 560 questions | 2.4 s, 433 questions (more sections) |
+
+Causes: a change built only the verse and fired it; "make the song ..." was routed as a new song;
+every question to Live first waited 50 ms or more for stale replies; each section loaded the
+sidechain again; an earlier song's scene player kept running. The stand-in answers faster than
+Live does, so its times compare the two builds; they aren't what Live will take.
+
+"In A minor" was also read as "a min(ute)", which squeezed songs to about a minute and a half.
+
+The palette: 43 more genres (over 90 in all), and for 76 of them `src/genres.rs` holds tempo
+range, modes, progressions, drum patterns, bass movement, song shapes and swing. A request that
+names nothing gets any style, usually with one of its genres; nothing falls back to lofi.
+
+Wabi-sabi ("make a wabi-sabi song", "make it wabi sabi"): drifting time, uneven touch, missing
+notes, drums that let go every eighth bar, worn tape on the chords and lead, endings that don't
+close. Some takes roll it unasked, about one in eight outside dance styles.
+
+Not verified: any of this in Live itself, or by ear.
+
 ## Still flattened (honest gaps)
 
 | Wish | What happens | Why / next step |

@@ -4,7 +4,8 @@
 //! always win; whatever they leave open is rolled from fresh randomness, and a take that comes
 //! out too much like a recent one is rolled again.
 
-use crate::producer::{Section, Spec, Style};
+use crate::genres::{craft, hits};
+use crate::producer::{Part, Section, Spec, Style};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -195,6 +196,12 @@ pub struct Roll {
     #[serde(default)]
     pub fx: u8,
     pub form: String,
+    /// the genre it follows (`genres::craft`); empty = the style's own patterns
+    #[serde(default)]
+    pub genre: String,
+    /// wabi-sabi: loose timing, uneven touch, gaps, worn tape, endings that don't quite close
+    #[serde(default)]
+    pub wabi: bool,
 }
 
 /// The chords of a clip, bar by bar, or None when the words, the player or an older session
@@ -217,6 +224,11 @@ pub fn harmony(spec: &Spec) -> Option<Vec<BarChord>> {
     let n = bars.len();
     if n >= 4 {
         match r.cadence {
+            // wabi-sabi: the way home is started and not finished
+            1 if r.wabi => {
+                bars[n - 2] = one(&ch(r.mode.pull()));
+                bars[n - 1] = one(&ch(if spec.minor { "bVI" } else { "vi" }));
+            }
             1 => {
                 bars[n - 2] = one(&ch(r.mode.pull()));
                 bars[n - 1] = one(&ch(r.mode.home()));
@@ -322,6 +334,70 @@ pub fn grooves(style: Style) -> &'static [Groove] {
         Style::Ambient => &[],
     }
 }
+
+/// The drum pattern a take plays, in beats; None = the style's own.
+pub struct Beat {
+    pub kick: Vec<f32>,
+    pub snare: Vec<f32>,
+    pub ghost: Vec<f32>,
+    pub hat: Vec<f32>,
+    pub open: Vec<f32>,
+}
+
+pub fn beat(spec: &Spec) -> Option<Beat> {
+    let r = spec.roll.as_ref()?;
+    let i = (r.groove as usize).checked_sub(1)?;
+    if let Some(c) = craft(&r.genre).filter(|c| !c.beats.is_empty()) {
+        let [kick, snare, ghost, hat, open] = c.beats[i % c.beats.len()].map(hits);
+        return Some(Beat { kick, snare, ghost, hat, open });
+    }
+    let g = grooves(spec.style).get(i)?;
+    Some(Beat { kick: g.kick.to_vec(), snare: g.snare.to_vec(), ghost: g.ghost.to_vec(), hat: g.hat.to_vec(), open: g.open.to_vec() })
+}
+
+/// Wabi-sabi on the finished parts: time drifts and sits back, no two notes are struck alike,
+/// some are missing, and every eighth bar the drums let go before the end.
+pub fn weather(parts: &mut [Part], spec: &Spec) {
+    let mut r = Rand(spec.seed ^ 0x3ab1);
+    let phase = r.unit() * 6.28;
+    let end = spec.bars as f32 * 4.0;
+    for p in parts.iter_mut().filter(|p| p.name != "break") {
+        let gaps = match p.name {
+            "drums" => 18,
+            "lead" => 14,
+            _ => 4,
+        };
+        let back = if p.name == "drums" { 0.0 } else { 0.018 };
+        p.notes.retain(|n| {
+            let (bar, at) = ((n.start / 4.0) as usize, n.start % 4.0);
+            let breath = p.name == "drums" && bar % 8 == 7 && at >= 2.0;
+            // the downbeats stay, so it leans without falling over
+            !breath && (at < 0.1 || !r.chance(gaps))
+        });
+        for n in p.notes.iter_mut() {
+            let drift = (n.start / 4.0 * 0.9 + phase).sin() * 0.014;
+            n.start = (n.start + drift + back + (r.unit() - 0.5) * 0.045).clamp(0.0, end - 0.05);
+            n.dur = (n.dur * (0.8 + 0.25 * r.unit())).min(end - n.start);
+            n.vel = (n.vel as f32 * (0.74 + 0.3 * r.unit())).clamp(1.0, 127.0) as u8;
+        }
+        p.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+}
+
+/// Turn wabi-sabi on or off for a take (a sketch from before rolls gets one).
+pub fn set_wabi(spec: &mut Spec, on: bool) {
+    if spec.roll.is_none() {
+        roll_music(spec, "", String::new(), None, &mut Rand(spec.seed));
+    }
+    if let Some(r) = spec.roll.as_mut().filter(|r| r.wabi != on) {
+        r.wabi = on;
+        r.fx = if on { WORN } else { 0 };
+        spec.energy = (spec.energy + if on { -1 } else { 1 }).clamp(-2, 2);
+    }
+}
+
+/// The effect roll that means worn tape on both chords and lead.
+const WORN: u8 = 9;
 
 /// A one-bar bass line (pitch, beat, length) under one or two chord roots, heading for `next`
 /// (the next bar's root). None = the style's own line. `kicks` are this groove's kicks.
@@ -433,7 +509,7 @@ fn dance(s: Style) -> bool {
 
 /// A song form: which one, how long each kind of section runs, and which parts open and close
 /// it. Between about 1:40 and 4:40 at this tempo.
-fn form(r: &mut Rand, spec: &Spec) -> (String, Vec<Section>) {
+fn form(r: &mut Rand, spec: &Spec, own: &[&'static str]) -> (String, Vec<Section>) {
     const SONGS: &[(&str, &str)] = &[
         ("verse-chorus", "intro verse chorus verse chorus bridge chorus outro"),
         ("pre-chorus", "intro verse prechorus chorus verse prechorus chorus outro"),
@@ -455,7 +531,8 @@ fn form(r: &mut Rand, spec: &Spec) -> (String, Vec<Section>) {
     ];
     let mut best = (String::new(), Vec::new());
     for _ in 0..40 {
-        let (name, kinds) = r.pick(if dance(spec.style) { DANCE } else { SONGS });
+        // a genre's own shapes most of the time
+        let (name, kinds) = if !own.is_empty() && r.chance(75) { ("the genre's own", r.pick(own)) } else { r.pick(if dance(spec.style) { DANCE } else { SONGS }) };
         let mut len: BTreeMap<&str, usize> = BTreeMap::new();
         let mut out: Vec<Section> = Vec::new();
         for kind in kinds.split(' ') {
@@ -510,6 +587,12 @@ pub fn more_sounds(style: Style, part: &str) -> &'static [&'static str] {
     }
 }
 
+/// The progressions a genre uses in this mode, or the mode's own.
+fn progressions(genre: &str, mode: Mode) -> Vec<&'static str> {
+    let own: Vec<&str> = craft(genre).map(|c| c.progs.iter().copied().filter(|p| p.split(' ').any(|n| n == "i") == mode.minor()).collect()).unwrap_or_default();
+    if own.is_empty() { mode.progressions().to_vec() } else { own }
+}
+
 /// What the words already settled.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Given {
@@ -521,8 +604,11 @@ pub struct Given {
 
 /// Before the brief is read: tempo, key, major or minor, how busy and dark, and the form (which
 /// the brief then bends to the words).
-pub fn roll_frame(spec: &mut Spec, given: Given, song: bool, r: &mut Rand) -> String {
-    if !given.bpm {
+pub fn roll_frame(spec: &mut Spec, given: Given, song: bool, genre: Option<&str>, r: &mut Rand) -> String {
+    let own = genre.and_then(craft);
+    if let Some(c) = own.filter(|_| !given.bpm) {
+        spec.bpm = (c.bpm.0 + (c.bpm.1 - c.bpm.0) * r.unit()).round();
+    } else if !given.bpm {
         let wide = if dance(spec.style) { 0.045 } else { 0.09 };
         spec.bpm = (spec.bpm * (1.0 + (r.unit() * 2.0 - 1.0) * wide)).round();
     }
@@ -536,7 +622,7 @@ pub fn roll_frame(spec: &mut Spec, given: Given, song: bool, r: &mut Rand) -> St
     spec.dark = (spec.dark + r.pick(&[-1, 0, 0, 1])).clamp(-2, 2);
     spec.lead |= r.chance(60);
     if song {
-        let (name, f) = form(r, spec);
+        let (name, f) = form(r, spec, own.map(|c| c.forms).unwrap_or(&[]));
         spec.form = f;
         return name;
     }
@@ -573,22 +659,32 @@ fn mood_mode(t: &str, minor: bool) -> Option<Mode> {
 }
 
 /// After the brief: mode, chords, pace, voicing, groove, bass, motif and sounds.
-pub fn roll_music(spec: &mut Spec, text: &str, form: String, r: &mut Rand) {
+pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>, r: &mut Rand) {
     let t = text.to_lowercase();
+    let c = genre.and_then(craft);
+    let wabi = t.contains("wabi") || r.chance(if dance(spec.style) { 5 } else { 12 });
+    if wabi {
+        spec.energy = (spec.energy - 1).max(-2);
+    }
+    // the genre's modes, in the major or minor asked for
+    let modes: Vec<Mode> = c.map(|c| c.modes.iter().copied().filter(|m| m.minor() == spec.minor).collect()).unwrap_or_default();
     let given = spec.prog.is_some() || spec.heard.is_some();
     // chords given in words were read in the style's own scale: stay in it
     let own = Mode::ALL.into_iter().find(|m| m.minor() == spec.minor && m.scale() == spec.style.scale(spec.minor)).filter(|_| given);
-    let mode = own.or_else(|| mode_in(&t)).or_else(|| mood_mode(&t, spec.minor).filter(|_| r.chance(75))).unwrap_or_else(|| match (spec.minor, spec.style.is_dark()) {
+    let mode = own.or_else(|| mode_in(&t)).or_else(|| mood_mode(&t, spec.minor).filter(|_| r.chance(75))).unwrap_or_else(|| if !modes.is_empty() { r.pick(&modes) } else { match (spec.minor, spec.style.is_dark()) {
         (true, true) => r.pick(&[Mode::Aeolian, Mode::Phrygian, Mode::Phrygian, Mode::HarmonicMinor, Mode::Dorian]),
         (true, false) => r.pick(&[Mode::Aeolian, Mode::Aeolian, Mode::Dorian, Mode::Dorian, Mode::HarmonicMinor]),
         (false, _) => r.pick(&[Mode::Ionian, Mode::Ionian, Mode::Ionian, Mode::Mixolydian, Mode::Lydian]),
-    });
+    } });
     spec.minor = mode.minor();
-    let prog = if given { "" } else { r.pick(mode.progressions()) };
+    let pool = progressions(genre.unwrap_or(""), mode);
+    let prog = if given { "" } else { r.pick(&pool) };
     let short = spec.bars < 8;
     let pace = if prog.split(' ').count() > 4 { if short { 2 } else { r.pick(&[0, 2]) } } else if short { r.pick(&[0, 0, 2, 3]) } else { r.pick(&[0, 0, 0, 1, 2, 3]) };
     let grooves = grooves(spec.style).len();
+    let beats = c.map(|c| c.beats.len()).unwrap_or(0);
     let swing = match spec.style {
+        _ if c.is_some() => c.unwrap().swing * (0.75 + 0.5 * r.unit()),
         Style::Lofi | Style::HipHop => 0.03 + 0.1 * r.unit(),
         Style::House | Style::Pop => r.pick(&[0.0, 0.0, 0.03, 0.06]),
         _ => 0.0,
@@ -599,7 +695,14 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, r: &mut Rand) {
         let pool: Vec<&str> = own.iter().chain(more_sounds(spec.style, part)).copied().collect();
         sounds.insert(part.to_string(), format!("{cat}:{}", r.pick(&pool)));
     }
+    // the genre's instruments, more often than not
+    for (part, sound) in genre.and_then(crate::lingo::genre).map(|g| g.sounds).unwrap_or(&[]) {
+        if r.chance(75) {
+            sounds.insert(part.to_string(), sound.to_string());
+        }
+    }
     let bass = match spec.style {
+        _ if c.is_some() => r.pick(c.unwrap().bass),
         Style::Ambient => r.pick(&[0u8, 0, 1]),
         // these live on their own bass line
         Style::Trap | Style::WitchHouse | Style::Ebm => r.pick(&[0u8, 0, 3, 4]),
@@ -609,10 +712,13 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, r: &mut Rand) {
         mode,
         prog: prog.into(),
         pace,
-        sevenths: spec.style.sevenths() || r.chance(35),
+        sevenths: match c {
+            Some(c) => c.sevenths,
+            None => spec.style.sevenths() || r.chance(35),
+        },
         voicing: r.below(2) as u8,
-        comp: r.below(5) as u8,
-        groove: r.below(grooves + 1) as u8,
+        comp: if wabi { r.pick(&[0, 3]) } else { r.below(5) as u8 },
+        groove: if beats > 0 { 1 + r.below(beats) as u8 } else { r.below(grooves + 1) as u8 },
         bass,
         swing,
         motif: motif(r),
@@ -620,20 +726,34 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, r: &mut Rand) {
         treat: 0,
         cadence: 0,
         sounds,
-        fx: r.below(7) as u8,
+        fx: if wabi { WORN } else { r.below(7) as u8 },
         form,
+        genre: genre.unwrap_or("").into(),
+        wabi,
     });
 }
 
 /// New music for a spec that has been rolled before (another take, a new style or mode).
 pub fn reroll(spec: &mut Spec, text: &str) {
     if let Some(old) = spec.roll.take() {
-        roll_music(spec, text, old.form, &mut Rand(fresh()));
+        // a genre named now, or the one it had if it still fits the style
+        let genre = crate::lingo::genre(text).map(|g| g.names[0]).or_else(|| crate::lingo::genre(&old.genre).filter(|g| g.base == spec.style).map(|g| g.names[0]));
+        roll_music(spec, text, old.form, genre, &mut Rand(fresh()));
+        if old.wabi {
+            set_wabi(spec, true);
+        }
     }
 }
 
 /// Effects a take can roll for the chords and the lead instead of the style's.
 pub fn fx(n: u8, part: &str) -> Option<&'static [&'static str]> {
+    if n == WORN {
+        return match part {
+            "chords" => Some(&["Tape Flutter"]),
+            "lead" => Some(&["Vintage Tape Channel"]),
+            _ => None,
+        };
+    }
     let i = (n as usize).checked_sub(1)?;
     match part {
         "chords" => [&["Dark Hall"][..], &["Tape Flutter"], &["Ensemble Deep"], &["Dub Echo"], &["Warm Ensemble"], &["Dark Medium Room"]].get(i).copied(),
@@ -648,7 +768,11 @@ pub fn section(roll: &Roll, seed: u64, kind: &str) -> Roll {
     let mut s = roll.clone();
     let mut r = Rand(seed ^ kind.bytes().fold(3u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64)));
     if !matches!(kind, "verse" | "intro" | "outro" | "solo") && !s.prog.is_empty() {
-        let others: Vec<&str> = roll.mode.progressions().iter().copied().filter(|p| *p != roll.prog).collect();
+        let mut others = progressions(&roll.genre, roll.mode);
+        others.retain(|p| *p != roll.prog);
+        if others.is_empty() {
+            others = roll.mode.progressions().iter().copied().filter(|p| *p != roll.prog).collect();
+        }
         s.prog = r.pick(&others).into();
         if s.prog.split(' ').count() > 4 && s.pace != 2 {
             s.pace = 0;
@@ -685,7 +809,7 @@ pub struct Fingerprint {
 pub fn fingerprint(spec: &Spec) -> Fingerprint {
     let r = spec.roll.as_ref();
     Fingerprint {
-        style: spec.style.name().into(),
+        style: format!("{} {}", spec.style.name(), r.map(|r| r.genre.as_str()).unwrap_or("")).trim().into(),
         key: format!("{} {}", crate::producer::NAMES[spec.root as usize % 12], r.map(|r| r.mode.name()).unwrap_or("")),
         bpm: spec.bpm.round() as u16,
         prog: r.map(|r| r.prog.clone()).unwrap_or_default(),
@@ -761,7 +885,10 @@ pub fn describe(spec: &Spec) -> String {
     v.push(["the style's own bass line", "a pedal bass", "a walking bass", "bass locked to the kick", "a tresillo bass"][r.bass as usize % 5].into());
     v.push(if r.voicing == 1 { "open voicings" } else { "close voicings" }.into());
     v.push(format!("groove {}", r.groove + 1));
-    format!("this take: {}", v.join(" · "))
+    if r.wabi {
+        v.push("wabi-sabi: loose, sparse, worn tape, left a little unfinished".into());
+    }
+    format!("this take: {}{}", if r.genre.is_empty() { String::new() } else { format!("{} · ", r.genre) }, v.join(" · "))
 }
 
 #[cfg(test)]
@@ -776,9 +903,10 @@ mod tests {
             for k in 0..30u64 {
                 let mut r = Rand(i as u64 * 1000 + k);
                 let mut s = parse_as("8 bars", *st, None);
-                let f = roll_frame(&mut s, Given::default(), true, &mut r);
+                let f = roll_frame(&mut s, Given::default(), true, None, &mut r);
                 s.lead = true;
-                roll_music(&mut s, "", f, &mut r);
+                roll_music(&mut s, "", f, None, &mut r);
+                s.roll.as_mut().unwrap().wabi = false;
                 v.push(s);
             }
         }

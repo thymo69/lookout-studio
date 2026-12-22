@@ -177,7 +177,10 @@ impl Daw {
         };
         // drop anything stale
         let mut buf = [0u8; 65536];
+        // (without waiting for more: a song asks Live hundreds of questions)
+        r.set_nonblocking(true)?;
         while r.recv(&mut buf).is_ok() {}
+        r.set_nonblocking(false)?;
         self.send(addr, args)?;
         let until = Instant::now() + wait;
         while Instant::now() < until {

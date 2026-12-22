@@ -21,7 +21,7 @@ pub struct Genre {
     pub about: &'static str,
 }
 
-const fn g(names: &'static [&'static str], base: Style, bpm: f32, minor: Option<bool>, energy: i8, dark: i8, sounds: &'static [(&'static str, &'static str)], breaks: bool, about: &'static str) -> Genre {
+pub const fn g(names: &'static [&'static str], base: Style, bpm: f32, minor: Option<bool>, energy: i8, dark: i8, sounds: &'static [(&'static str, &'static str)], breaks: bool, about: &'static str) -> Genre {
     Genre { names, base, bpm, minor, energy, dark, sounds, breaks, about }
 }
 
@@ -130,7 +130,7 @@ fn has_word(n: &str, w: &str) -> bool {
 pub fn genre(text: &str) -> Option<&'static Genre> {
     let n = norm(text);
     let mut best: Option<(&Genre, usize)> = None;
-    for gn in GENRES {
+    for gn in GENRES.iter().chain(crate::genres::MORE) {
         for name in gn.names {
             if let Some(at) = n.find(&format!(" {name} ")) {
                 let before = n[..at].trim_end();
@@ -204,7 +204,8 @@ pub fn choose(text: &str, bpm: Option<f32>) -> (Style, Why, Option<&'static Genr
         };
         return (st, Why::Cue(format!("{b:.0} BPM")), None);
     }
-    (Lofi, Why::Unnamed, None)
+    // nothing to go on: no default, a seed from the words (callers with fresh randomness re-pick)
+    (pick(n.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))), Why::Unnamed, None)
 }
 
 /// Any style named or hinted in these words (a style, subgenre, nearby genre or cue)?
@@ -216,6 +217,14 @@ pub fn names_a_style(text: &str, bpm: Option<f32>) -> bool {
 pub fn pick(seed: u64) -> Style {
     let h = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
     Style::ALL[(h % Style::ALL.len() as u64) as usize]
+}
+
+/// A style from a seed, and one of the genres built on it (or the style itself): what a request
+/// that names nothing gets.
+pub fn pick_any(style_seed: u64, genre_seed: u64) -> (Style, Option<&'static Genre>) {
+    let st = pick(style_seed);
+    let on: Vec<&Genre> = GENRES.iter().chain(crate::genres::MORE).filter(|g| g.base == st).collect();
+    (st, on.get((genre_seed % (on.len() as u64 + 2)) as usize).copied())
 }
 
 /// How the choice reads in the report.

@@ -110,13 +110,14 @@ pub fn target_secs(t: &str) -> Option<f32> {
     for (i, x) in w.iter().enumerate() {
         // "3-minute", "4-min"
         if let Some((n, unit)) = x.split_once('-') {
-            if unit.starts_with("min") {
+            if unit.starts_with("min") && !unit.starts_with("minor") {
                 if let Some(n) = num(n) {
                     return Some(n * 60.0);
                 }
             }
         }
-        if x.starts_with("min") && i > 0 {
+        // ("in A minor" and "in A min" are keys, not a minute)
+        if x.starts_with("min") && !x.starts_with("minor") && !(*x == "min" && w.get(i - i.min(1)) == Some(&"a")) && i > 0 {
             // "four minutes", "two and a half minutes", "3 1/2 minutes"
             let mut n = num(w[i - 1]);
             if w[i - 1] == "half" && i >= 4 && w[i - 2] == "a" && w[i - 3] == "and" {

@@ -33,6 +33,7 @@ mod automation;
 mod brief;
 mod lingo;
 mod theory;
+mod genres;
 mod memory;
 mod model;
 mod overlay;

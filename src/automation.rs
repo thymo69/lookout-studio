@@ -48,7 +48,15 @@ pub struct Knob {
 /// The knobs on a track worth moving: at most one per role (the first found, instrument first).
 pub fn knobs(d: &Daw, track: usize) -> Vec<Knob> {
     let t = Arg::Int(track as i32);
-    let names = d.query("/live/track/get/devices/name", &[t.clone()]).map(|v| v.len().saturating_sub(1)).unwrap_or(0);
+    let devs: Vec<String> = d.query("/live/track/get/devices/name", &[t.clone()]).map(|v| v.iter().skip(1).filter_map(|a| a.as_str().map(String::from)).collect()).unwrap_or_default();
+    // a song asks for the same track once a section: the answer keeps for a minute while the
+    // devices stay the same (reading it again would also catch knobs mid-automation)
+    type Seen = std::collections::HashMap<usize, (std::time::Instant, Vec<String>, Vec<Knob>)>;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    if let Some((_, _, k)) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&track)).filter(|x| x.0.elapsed().as_secs() < 60 && x.1 == devs) {
+        return k.clone();
+    }
+    let names = devs.len();
     let mut out: Vec<Knob> = Vec::new();
     for dev in 0..names {
         let a = [t.clone(), Arg::Int(dev as i32)];
@@ -69,6 +77,9 @@ pub fn knobs(d: &Daw, track: usize) -> Vec<Knob> {
             }
             out.push(Knob { device: dev, param: i, name: name.to_string(), at: ((v - l) / (h - l)).clamp(0.0, 1.0), role });
         }
+    }
+    if !out.is_empty() {
+        SEEN.lock().unwrap().get_or_insert_with(Default::default).insert(track, (std::time::Instant::now(), devs, out.clone()));
     }
     out
 }

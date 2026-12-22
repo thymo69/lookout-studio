@@ -308,8 +308,7 @@ pub fn bpm_bars_in(t: &str) -> (Option<f32>, Option<usize>) {
 /// one. There is no default style: callers with the sky to hand re-pick with `parse_as`.
 pub fn parse_request(text: &str) -> Spec {
     let (bpm, _) = bpm_bars_in(text);
-    let (style, why, gn) = crate::lingo::choose(text, bpm);
-    let style = if why == crate::lingo::Why::Unnamed { crate::lingo::pick(text.to_lowercase().bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))) } else { style };
+    let (style, _, gn) = crate::lingo::choose(text, bpm);
     parse_as(text, style, gn)
 }
 
@@ -516,7 +515,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
     let roll = spec.roll.as_ref();
     let swing = roll.map(|r| r.swing).unwrap_or(swing);
     let harmony = crate::theory::harmony(spec);
-    let groove = roll.and_then(|r| crate::theory::grooves(spec.style).get((r.groove as usize).wrapping_sub(1)));
+    let groove = crate::theory::beat(spec);
     // the bass octave: C2..G2, G#1..B1
     let low = |pc: u8| if pc % 12 > 7 { 24 + pc % 12 } else { 36 + pc % 12 };
     let sw = |t: f32| if (t * 2.0).round() as i32 % 2 == 1 && (t * 2.0 - (t * 2.0).round()).abs() < 1e-3 { t + swing } else { t };
@@ -594,7 +593,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
                 Some(h) => low(h[(bar + 1) % h.len()].first[0]),
                 None => root_bass,
             };
-            crate::theory::bass_line(r.bass, low(spec.root), root_bass, second.as_ref().map(|s| low(s[0])), &pcs, next, groove.map(|g| g.kick).unwrap_or(&[]))
+            crate::theory::bass_line(r.bass, low(spec.root), root_bass, second.as_ref().map(|s| low(s[0])), &pcs, next, groove.as_ref().map(|g| &g.kick[..]).unwrap_or(&[]))
         });
         let line: Vec<(u8, f32, f32)> = match spec.style {
             _ if rolled.is_some() => rolled.unwrap(),
@@ -633,13 +632,13 @@ pub fn sketch(spec: &Spec) -> Sketch {
         let mut hit = |p: u8, at: f32, vel: u8, rng: &mut Rng| drums.push(Note { pitch: p, start: t0 + sw(at), dur: 0.2, vel: (vel as f32 + rng.wobble() * 7.0).clamp(1.0, 127.0) as u8 });
         match spec.style {
             _ if groove.is_some() => {
-                let g = groove.unwrap();
+                let g = groove.as_ref().unwrap();
                 // a fill that builds closes every fourth bar; the last one is twice as long
                 let fill = if bar + 1 == spec.bars { 2.0 } else if bar % 4 == 3 { 3.0 } else { 4.0 };
                 g.kick.iter().filter(|t| **t < fill).for_each(|t| hit(KICK, *t, 108, &mut rng));
                 g.snare.iter().filter(|t| **t < fill).for_each(|t| hit(SNARE, *t, 98, &mut rng));
                 g.ghost.iter().filter(|t| **t < fill).for_each(|t| hit(SNARE, *t, 34, &mut rng));
-                for t in g.hat {
+                for t in &g.hat {
                     hit(HAT, *t, if t.fract() == 0.0 { 74 } else if t.fract() == 0.5 { 62 } else { 46 }, &mut rng);
                 }
                 g.open.iter().filter(|t| **t < fill).for_each(|t| hit(OPEN_HAT, *t, 72, &mut rng));
@@ -975,6 +974,9 @@ pub fn sketch(spec: &Spec) -> Sketch {
     if spec.lead {
         parts.push(Part { name: "lead", notes: lead });
     }
+    if roll.is_some_and(|r| r.wabi) {
+        crate::theory::weather(&mut parts, spec);
+    }
     parts.retain(|p| !p.notes.is_empty());
     if spec.fade {
         // the clip fades away: velocities fall to a fifth by the end
@@ -1277,6 +1279,19 @@ pub struct Session {
     pub ending: Option<(String, String)>,
     #[serde(skip)]
     pub rest: Vec<&'static str>,
+    /// the song is on the Arrangement timeline too (songs from before this was kept: it is)
+    #[serde(default = "yes")]
+    pub timeline: bool,
+    /// while building a song: parts whose track already has its sound and effects
+    #[serde(skip)]
+    pub dressed: std::collections::BTreeSet<String>,
+    /// while editing a song: write only these parts (None = all)
+    #[serde(skip)]
+    pub only: Option<std::collections::BTreeSet<String>>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub const PUMP_OFF: i8 = -9;
@@ -1385,9 +1400,13 @@ pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32
 
 impl Session {
     pub fn new(spec: Spec, slot: usize) -> Session {
-        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new() }
+        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new(), timeline: true, dressed: Default::default(), only: None}
     }
     fn path() -> std::path::PathBuf {
+        // tests never touch the real session
+        if cfg!(test) {
+            return std::env::temp_dir().join(format!("lookout-test-{}", std::process::id())).join("producer.json");
+        }
         crate::control::info_path().with_file_name("producer.json")
     }
     pub fn load() -> Option<Session> {
@@ -1615,7 +1634,9 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
 
     // a new section goes into the next empty scene
     for (word, name) in [("chorus", "chorus"), ("verse", "verse"), ("bridge", "bridge"), ("intro", "intro"), ("outro", "outro"), ("drop", "drop"), ("breakdown", "breakdown"), ("variation", "variation")] {
-        if has(word) && (has("make") || has("add") || has("write") || has("new") || has("give") || has("now")) {
+        // "make the chorus darker" is about the one there is
+        let there = t.split_once(&format!(" the {word} ")).is_some_and(|x| !x.1.trim().is_empty()) && !has(" add ") && !has(" new ");
+        if has(word) && !there && (has("make") || has("add") || has("write") || has("new") || has("give") || has("now")) {
             let slot = sess.sections.iter().map(|x| x.0).max().unwrap_or(sess.slot) + 1;
             sess.slot = slot;
             sess.sections.push((slot, name.to_string()));
@@ -1690,6 +1711,12 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
             crate::theory::reroll(spec, &t);
             did.push(format!("style → {} ({:.0} BPM)", st.name(), spec.bpm));
         }
+    }
+
+    // worn and imperfect, or tidy again
+    if has("wabi") {
+        crate::theory::set_wabi(spec, !(has(" no ") || has(" less ") || has(" without ")));
+        did.push(if spec.roll.as_ref().is_some_and(|r| r.wabi) { "wabi-sabi: looser, sparer, worn tape" } else { "no wabi-sabi" }.into());
     }
 
     // mood
@@ -1899,10 +1926,83 @@ pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
     Ok(got)
 }
 
-/// Build the session's current section in Live: tempo, key, a "Lookout <part>" track per part,
-/// a clip each in the section's scene, sounds and mix. With `instruments`, empty tracks get a
-/// style-matched factory sound.
-pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<String> {
+/// Give a part's track its sound, effects and sidechain. Returns the devices it ends up with.
+fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, instruments: bool, report: &mut Vec<String>) -> Vec<String> {
+    let mut devs = devices(d, track);
+    if let Some(want) = sess.sounds.get(part) {
+        let wanted = want.split_once(':').map(|x| x.1).unwrap_or(want);
+        // already there? ("funky break" is on if the device is "Break Funky 102 bpm")
+        let has = |dev: &str| dev.eq_ignore_ascii_case(wanted) || wanted.split_whitespace().all(|w| dev.to_lowercase().contains(&w.to_lowercase()));
+        if devs.first().map(|x| !has(x)).unwrap_or(true) {
+            match swap_sound(d, track, want) {
+                Ok(_) => devs = devices(d, track),
+                Err(e) => report.push(format!("  couldn't load {wanted} on Lookout {part}: {e}")),
+            }
+        }
+    } else if instruments {
+        let (cat, names) = sounds(s.style, part);
+        // the sound this take rolled first, the style's own if it won't load
+        let mine = s.roll.as_ref().and_then(|r| r.sounds.get(part)).and_then(|x| x.split_once(':')).map(|x| x.1);
+        let names: &[&str] = &mine.into_iter().chain(names.iter().copied()).collect::<Vec<_>>();
+        // a sound the producer picked for another style or take gets this one's sound;
+        // anything else on the track (the user's own choice) stays
+        let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, part).1.iter().chain(crate::theory::more_sounds(*st, part)).any(|n| n.eq_ignore_ascii_case(dev)));
+        let inst: Vec<&String> = devs.iter().filter(|x| !is_our_fx(x)).collect();
+        let restyle = inst.len() == 1 && ours(inst[0]) && match mine {
+            Some(m) => !m.eq_ignore_ascii_case(inst[0]),
+            None => !names.iter().any(|n| n.eq_ignore_ascii_case(inst[0])),
+        };
+        if devs.is_empty() {
+            match load_sound(d, track, cat, names) {
+                Ok(_) => devs = devices(d, track),
+                Err(e) => report.push(format!("  couldn't load a sound on Lookout {part}: {e}")),
+            }
+        } else if restyle {
+            let mut done = false;
+            for n in names.iter() {
+                if swap_sound(d, track, &format!("{cat}:{n}")).is_ok() {
+                    done = true;
+                    break;
+                }
+            }
+            if done {
+                devs = devices(d, track);
+            }
+        }
+    }
+    // effects after the instrument
+    if instruments && !devs.is_empty() {
+        let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part)).unwrap_or(fx(s.style, part)) };
+        if set_fx(d, track, want).is_ok() {
+            devs = devices(d, track);
+        }
+        let pump = if sess.nofx.contains(part) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
+        if let Some(r) = apply_sidechain(d, track, s.style, part, s.bpm, pump) {
+            report.push(format!("  {}: {r}", part));
+            devs = devices(d, track);
+        }
+    }
+    devs
+}
+
+/// Set a part's volume, pan, reverb and mute.
+fn set_mix(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize) -> (f32, f32, f32, bool) {
+    // mix: the style's balance plus what was asked for
+    let base = base_mix(s.style, part);
+    let adj = sess.mix.get(part).copied().unwrap_or([0.0; 3]);
+    let vol = (base[0] + adj[0]).clamp(0.0, 1.0);
+    let pan = (base[1] + adj[1]).clamp(-1.0, 1.0);
+    let verb = (base[2] + adj[2]).clamp(0.0, 1.0);
+    let _ = d.send("/live/track/set/volume", &[Arg::Int(track as i32), Arg::Float(vol)]);
+    let _ = d.send("/live/track/set/panning", &[Arg::Int(track as i32), Arg::Float(pan)]);
+    let _ = d.send("/live/track/set/send", &[Arg::Int(track as i32), Arg::Int(0), Arg::Float(verb)]);
+    let muted = sess.muted.contains(part);
+    let _ = d.send("/live/track/set/mute", &[Arg::Int(track as i32), Arg::Int(muted as i32)]);
+    (vol, pan, verb, muted)
+}
+
+/// The section's notes as they go into Live: resting parts out, the ending written in.
+fn finished(sess: &Session) -> Sketch {
     let mut sk = sketch(&sess.spec);
     // a song section: the resting parts drop out, and the last bar or two becomes a fill or a
     // build into the next section
@@ -1922,7 +2022,14 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
             }
         }
     }
-    let sk = sk;
+    sk
+}
+
+/// Build the session's current section in Live: tempo, key, a "Lookout <part>" track per part,
+/// a clip each in the section's scene, sounds and mix. With `instruments`, empty tracks get a
+/// style-matched factory sound.
+pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<String> {
+    let sk = finished(sess);
     let slot = sess.slot;
     let d = Daw::connect()?;
     d.query("/live/application/get/version", &[])?;
@@ -1936,6 +2043,9 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let mut silent = Vec::new();
     let mut automated: Vec<String> = Vec::new();
     for p in &sk.parts {
+        if sess.only.as_ref().is_some_and(|o| !o.contains(p.name)) {
+            continue;
+        }
         let name = format!("Lookout {}", p.name);
         if p.notes.is_empty() && !sess.rest.is_empty() {
             // sits this section out: no clip (and none left over from before)
@@ -1945,48 +2055,8 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
             continue;
         }
         let (track, new) = ensure_track(&d, &name)?;
-        let mut devs = devices(&d, track);
-        if let Some(want) = sess.sounds.get(p.name) {
-            let wanted = want.split_once(':').map(|x| x.1).unwrap_or(want);
-            // already there? ("funky break" is on if the device is "Break Funky 102 bpm")
-            let has = |dev: &str| dev.eq_ignore_ascii_case(wanted) || wanted.split_whitespace().all(|w| dev.to_lowercase().contains(&w.to_lowercase()));
-            if devs.first().map(|x| !has(x)).unwrap_or(true) {
-                match swap_sound(&d, track, want) {
-                    Ok(_) => devs = devices(&d, track),
-                    Err(e) => report.push(format!("  couldn't load {wanted} on {name}: {e}")),
-                }
-            }
-        } else if instruments {
-            let (cat, names) = sounds(s.style, p.name);
-            // the sound this take rolled first, the style's own if it won't load
-            let mine = s.roll.as_ref().and_then(|r| r.sounds.get(p.name)).and_then(|x| x.split_once(':')).map(|x| x.1);
-            let names: &[&str] = &mine.into_iter().chain(names.iter().copied()).collect::<Vec<_>>();
-            // a sound the producer picked for another style or take gets this one's sound;
-            // anything else on the track (the user's own choice) stays
-            let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, p.name).1.iter().chain(crate::theory::more_sounds(*st, p.name)).any(|n| n.eq_ignore_ascii_case(dev)));
-            let inst: Vec<&String> = devs.iter().filter(|x| !is_our_fx(x)).collect();
-            let restyle = inst.len() == 1 && ours(inst[0]) && match mine {
-                Some(m) => !m.eq_ignore_ascii_case(inst[0]),
-                None => !names.iter().any(|n| n.eq_ignore_ascii_case(inst[0])),
-            };
-            if devs.is_empty() {
-                match load_sound(&d, track, cat, names) {
-                    Ok(_) => devs = devices(&d, track),
-                    Err(e) => report.push(format!("  couldn't load a sound on {name}: {e}")),
-                }
-            } else if restyle {
-                let mut done = false;
-                for n in names.iter() {
-                    if swap_sound(&d, track, &format!("{cat}:{n}")).is_ok() {
-                        done = true;
-                        break;
-                    }
-                }
-                if done {
-                    devs = devices(&d, track);
-                }
-            }
-        }
+        // a track is dressed once a song, not once a section
+        let devs = if sess.dressed.contains(p.name) && !new { devices(&d, track) } else { dress(&d, sess, s, p.name, track, instruments, &mut report) };
         if devs.is_empty() {
             silent.push(name.clone());
         }
@@ -2018,18 +2088,6 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
                 Err(e) => report.push(format!("  couldn't slice the break: {e}")),
             }
         }
-        // effects after the instrument
-        if instruments && !devs.is_empty() {
-            let want: &[&str] = if sess.nofx.contains(p.name) || sess.nofx.contains("*") { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, p.name)).unwrap_or(fx(s.style, p.name)) };
-            if set_fx(&d, track, want).is_ok() {
-                devs = devices(&d, track);
-            }
-            let pump = if sess.nofx.contains(p.name) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
-            if let Some(r) = apply_sidechain(&d, track, s.style, p.name, s.bpm, pump) {
-                report.push(format!("  {}: {r}", p.name));
-                devs = devices(&d, track);
-            }
-        }
         write_clip(&d, track, slot, beats, &format!("{} {} {}", s.style.name(), section, p.name), &notes)?;
         // the knobs move with the section (a loop on its own just breathes)
         if !devs.is_empty() {
@@ -2039,17 +2097,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
                 automated.push(format!("{}: {}", p.name, moved.join(", ")));
             }
         }
-        // mix: the style's balance plus what was asked for
-        let base = base_mix(s.style, p.name);
-        let adj = sess.mix.get(p.name).copied().unwrap_or([0.0; 3]);
-        let vol = (base[0] + adj[0]).clamp(0.0, 1.0);
-        let pan = (base[1] + adj[1]).clamp(-1.0, 1.0);
-        let verb = (base[2] + adj[2]).clamp(0.0, 1.0);
-        let _ = d.send("/live/track/set/volume", &[Arg::Int(track as i32), Arg::Float(vol)]);
-        let _ = d.send("/live/track/set/panning", &[Arg::Int(track as i32), Arg::Float(pan)]);
-        let _ = d.send("/live/track/set/send", &[Arg::Int(track as i32), Arg::Int(0), Arg::Float(verb)]);
-        let muted = sess.muted.contains(p.name);
-        let _ = d.send("/live/track/set/mute", &[Arg::Int(track as i32), Arg::Int(muted as i32)]);
+        let (vol, pan, verb, muted) = set_mix(&d, sess, s, p.name, track);
         report.push(format!(
             "  {name}{}: {} notes{}, vol {:.2} pan {:+.2} verb {:.2}{}",
             if new { " (new)" } else { "" },
@@ -2373,6 +2421,193 @@ pub fn pick_run(free: &[usize], need: usize) -> Vec<usize> {
     free.iter().copied().take(need).collect()
 }
 
+/// Section `i` of the plan as a session of its own, ready to build into scene `slot`.
+fn section_session(sess: &Session, plan: &[Section], i: usize, slot: usize) -> Session {
+    let sec = &plan[i];
+    let kind = kind_word(&sec.kind);
+    let (mut spec, usual) = section_spec(&sess.spec, kind);
+    // the parts asked for by name ("an intro of pads only") and nothing else
+    let out: Vec<&'static str> = if sec.only.is_empty() {
+        usual.to_vec()
+    } else {
+        if sec.only.iter().any(|o| o == "lead") {
+            spec.lead = true;
+        }
+        ["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| !sec.only.iter().any(|o| o == p)).collect()
+    };
+    // a key change: this section (and the ones after it) up a step
+    spec.root = (spec.root + sec.lift) % 12;
+    spec.fade = sec.fade;
+    // the whole section written out once (not a short loop going round), ending in a fill
+    // or a build into the next section
+    let len = sec.bars.max(1);
+    spec.bars = len;
+    let mut tmp = sess.clone();
+    tmp.spec = spec;
+    tmp.slot = slot;
+    tmp.sections.retain(|x| x.0 != slot);
+    tmp.sections.push((slot, kind.to_string()));
+    tmp.ending = plan.get(i + 1).map(|n| (kind.to_string(), kind_word(&n.kind).to_string()));
+    tmp.rest = if out.is_empty() { vec!["-"] } else { out.clone() };
+    tmp
+}
+
+/// What has to be rewritten after a change to a song: for each section, the parts whose notes
+/// differ. None = the sections themselves changed, so the song is laid out again.
+pub fn song_edits(before: &Session, after: &Session) -> Option<Vec<Vec<&'static str>>> {
+    let (was, now) = (song_plan(&before.spec), song_plan(&after.spec));
+    let shape = |p: &[Section]| p.iter().map(|s| (s.kind.clone(), s.bars)).collect::<Vec<_>>();
+    if shape(&was) != shape(&now) || before.song.len() != now.len() {
+        return None;
+    }
+    Some(
+        (0..now.len())
+            .map(|i| {
+                let a = finished(&section_session(before, &was, i, before.song[i].0));
+                let b = finished(&section_session(after, &now, i, before.song[i].0));
+                ["drums", "break", "bass", "chords", "lead"]
+                    .into_iter()
+                    .filter(|p| {
+                        let notes = |s: &Sketch| s.parts.iter().find(|x| x.name == *p).map(|x| x.notes.iter().map(|n| (n.pitch, n.start.to_bits(), n.dur.to_bits(), n.vel)).collect::<Vec<_>>()).unwrap_or_default();
+                        notes(&a) != notes(&b)
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// Parts whose track needs its sound or effects changed.
+fn redress(before: &Session, after: &Session) -> Vec<&'static str> {
+    let look = |s: &Session, p: &str| {
+        let r = s.spec.roll.as_ref();
+        (s.sounds.get(p).cloned(), r.and_then(|r| r.sounds.get(p).cloned()), r.map(|r| r.fx).filter(|_| p == "chords" || p == "lead"), s.nofx.contains(p) || s.nofx.contains("*"), s.pump, s.spec.style)
+    };
+    ["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| look(before, p) != look(after, p)).collect()
+}
+
+/// Carry a change out in Live. A sketch is built again; a song is edited where it stands, every
+/// section and the timeline, touching only what changed and without firing a scene (which would
+/// loop that section over the song).
+pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow::Result<String> {
+    if before.song.is_empty() {
+        return build(sess, play, true);
+    }
+    stop_song();
+    // "add a bridge": a new section in the song, before the outro (an intro at the top)
+    if sess.sections.len() > before.sections.len() {
+        let kind = sess.sections.last().map(|x| kind_word(&x.1)).unwrap_or("verse");
+        let mut plan = song_plan(&before.spec);
+        if plan.len() >= 16 {
+            anyhow::bail!("the song already has 16 sections, all that Live Lite holds");
+        }
+        let bars = plan.iter().find(|s| kind_word(&s.kind) == kind).map(|s| s.bars).unwrap_or(8);
+        let at = match kind {
+            "intro" => 0,
+            "outro" => plan.len(),
+            _ => plan.iter().rposition(|s| s.kind == "outro").unwrap_or(plan.len()),
+        };
+        let lift = plan.get(at.saturating_sub(1)).map(|s| s.lift).unwrap_or(0);
+        plan.insert(at, Section { kind: kind.into(), bars, lift, fade: false, only: Vec::new() });
+        *sess = before.clone();
+        sess.spec.form = plan;
+        return session_song(sess, play, before.timeline);
+    }
+    sess.slot = before.slot;
+    let Some(edits) = song_edits(before, sess) else {
+        return session_song(sess, play, before.timeline);
+    };
+    let started = std::time::Instant::now();
+    let dress_again = redress(before, sess);
+    let mut report = Vec::new();
+    let mut tracks: std::collections::BTreeMap<&str, usize> = Default::default();
+    {
+        let d = Daw::connect()?;
+        d.query("/live/application/get/version", &[])?;
+        d.send("/live/song/set/tempo", &[Arg::Float(sess.spec.bpm)])?;
+        d.send("/live/song/set/root_note", &[Arg::Int(sess.spec.root as i32)])?;
+        d.send("/live/song/set/scale_name", &[Arg::Str(if sess.spec.minor { "Minor".into() } else { "Major".into() })])?;
+        let names = track_names(&d)?;
+        for part in ["drums", "break", "bass", "chords", "lead"] {
+            if let Some(t) = names.iter().position(|n| n.eq_ignore_ascii_case(&format!("Lookout {part}"))) {
+                if dress_again.contains(&part) {
+                    dress(&d, sess, &sess.spec, part, t, true, &mut report);
+                }
+                set_mix(&d, sess, &sess.spec, part, t);
+                tracks.insert(part, t);
+            }
+        }
+    }
+    let plan = song_plan(&sess.spec);
+    let mut wrote = 0;
+    let mut touched: std::collections::BTreeSet<&str> = Default::default();
+    let mut dressed: std::collections::BTreeSet<String> = tracks.keys().map(|k| k.to_string()).collect();
+    for (i, parts) in edits.iter().enumerate() {
+        // a new sound has new knobs, so its clips get their curves again
+        let parts: std::collections::BTreeSet<&str> = parts.iter().chain(&dress_again).copied().collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let mut tmp = section_session(sess, &plan, i, before.song[i].0);
+        // a part that has gone from this section (no notes left) leaves no clip behind
+        let playing: Vec<&str> = finished(&tmp).parts.iter().filter(|p| !p.notes.is_empty()).map(|p| p.name).collect();
+        let d = Daw::connect()?;
+        for p in parts.iter().filter(|p| !playing.contains(*p)) {
+            if let Some(t) = tracks.get(p) {
+                delete_clip(&d, *t, tmp.slot);
+            }
+        }
+        drop(d);
+        tmp.dressed = dressed.clone();
+        tmp.only = Some(parts.iter().filter(|p| playing.contains(*p)).map(|p| p.to_string()).collect());
+        wrote += tmp.only.as_ref().map(|o| o.len()).unwrap_or(0);
+        dressed.extend(tmp.only.iter().flatten().cloned());
+        touched.extend(parts);
+        build(&tmp, false, true)?;
+    }
+    let d = Daw::connect()?;
+    if before.timeline && !touched.is_empty() {
+        let names = track_names(&d)?;
+        let on: Vec<usize> = names.iter().enumerate().filter(|(_, n)| touched.iter().any(|p| n.eq_ignore_ascii_case(&format!("Lookout {p}")))).map(|x| x.0).collect();
+        place_on_timeline(&d, &on, &before.song);
+    }
+    if play {
+        let playing = d.query("/live/song/get/is_playing", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0) != 0;
+        if !before.timeline {
+            drop(d);
+            play_song(before.song.clone());
+        } else if playing {
+            // keep the place, and let the timeline be heard rather than any looping scene
+            let _ = d.send("/live/song/stop_all_clips", &[]);
+            let _ = d.send("/live/song/set/back_to_arranger", &[Arg::Int(0)]);
+        } else {
+            play_timeline_from_top(&d);
+        }
+    }
+    let secs = started.elapsed().as_secs_f32();
+    report.insert(0, format!("changed the whole song in place: {wrote} clips over {} sections{}, {secs:.0} s", edits.len(), if before.timeline { ", timeline updated" } else { "" }));
+    Ok(report.join("\n"))
+}
+
+/// Put each section's clips end to end on these tracks of the Arrangement. Returns how many.
+fn place_on_timeline(d: &Daw, tracks: &[usize], order: &[(usize, f32)]) -> usize {
+    for t in tracks {
+        let _ = d.query("/live/arrangement/clear", &[Arg::Int(*t as i32)]);
+    }
+    let mut at = 0.0f32;
+    let mut placed = 0;
+    for (slot, beats) in order {
+        for t in tracks {
+            let has = d.query("/live/clip_slot/get/has_clip", &[Arg::Int(*t as i32), Arg::Int(*slot as i32)]).ok().and_then(|v| v.get(2).and_then(|a| a.as_i32())) == Some(1);
+            if has && d.query("/live/arrangement/place", &[Arg::Int(*t as i32), Arg::Int(*slot as i32), Arg::Float(at)]).is_ok() {
+                placed += 1;
+            }
+        }
+        at += beats;
+    }
+    placed
+}
+
 /// Build the whole song in Session View: one scene per section, top to bottom in the order of
 /// `song_form` (intro, verse, chorus/drop, breakdown, chorus/drop, outro), named "1 intro · 8
 /// bars" and so on, below whatever is already there. Parts that sit a section out get no clip.
@@ -2385,33 +2620,17 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
     let flat = sess.spec.flat_key();
     let mut order = Vec::new();
     let mut lines = Vec::new();
+    // an earlier song still playing itself through would keep firing its scenes over this one
+    stop_song();
+    sess.timeline = timeline;
+    let mut dressed = std::collections::BTreeSet::new();
     for (i, (kind, sec)) in form.iter().enumerate() {
         let kind = *kind;
         let slot = slots[i];
-        let (mut spec, usual) = section_spec(&sess.spec, kind);
-        // the parts asked for by name ("an intro of pads only") and nothing else
-        let out: Vec<&'static str> = if sec.only.is_empty() {
-            usual.to_vec()
-        } else {
-            if sec.only.iter().any(|o| o == "lead") {
-                spec.lead = true;
-            }
-            ["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| !sec.only.iter().any(|o| o == p)).collect()
-        };
-        // a key change: this section (and the ones after it) up a step
-        spec.root = (spec.root + sec.lift) % 12;
-        spec.fade = sec.fade;
-        // the whole section written out once (not a short loop going round), ending in a fill
-        // or a build into the next section
-        let len = sec.bars.max(1);
-        spec.bars = len;
-        let mut tmp = sess.clone();
-        tmp.spec = spec;
-        tmp.slot = slot;
-        tmp.sections.retain(|x| x.0 != slot);
-        tmp.sections.push((slot, kind.to_string()));
-        tmp.ending = form.get(i + 1).map(|n| (kind.to_string(), n.0.to_string()));
-        tmp.rest = if out.is_empty() { vec!["-"] } else { out.clone() };
+        let mut tmp = section_session(sess, &plan, i, slot);
+        tmp.dressed = dressed.clone();
+        let out = tmp.rest.clone();
+        let len = tmp.spec.bars;
         {
             // a reused scene: clear whatever Lookout left in it before
             let d = Daw::connect()?;
@@ -2424,6 +2643,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         }
         // build() opens its own connection to Live (one reply port), so ours waits
         let built = build(&tmp, false, true)?;
+        dressed.extend(finished(&tmp).parts.iter().filter(|p| !p.notes.is_empty()).map(|p| p.name.to_string()));
         let knobs = built.lines().find_map(|l| l.trim().strip_prefix("moving: ")).map(|m| m.split("; ").map(|x| x.split(':').next().unwrap_or("")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         let d = Daw::connect()?;
         let _ = d.query("/live/scene/set/name", &[Arg::Int(slot as i32), Arg::Str(format!("{} {kind} · {len} bars", i + 1))]);
@@ -2466,20 +2686,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         // the same sections, end to end on the Arrangement timeline: you see the whole track
         let names = strs(&d.query("/live/song/get/track_names", &[])?);
         let tracks: Vec<usize> = names.iter().enumerate().filter(|(_, n)| n.starts_with("Lookout ") && *n != "Lookout jam").map(|x| x.0).collect();
-        for t in &tracks {
-            let _ = d.query("/live/arrangement/clear", &[Arg::Int(*t as i32)]);
-        }
-        let mut at = 0.0f32;
-        let mut placed = 0;
-        for (slot, beats) in &order {
-            for t in &tracks {
-                let has = d.query("/live/clip_slot/get/has_clip", &[Arg::Int(*t as i32), Arg::Int(*slot as i32)]).ok().and_then(|v| v.get(2).and_then(|a| a.as_i32())) == Some(1);
-                if has && d.query("/live/arrangement/place", &[Arg::Int(*t as i32), Arg::Int(*slot as i32), Arg::Float(at)]).is_ok() {
-                    placed += 1;
-                }
-            }
-            at += beats;
-        }
+        let placed = place_on_timeline(&d, &tracks, &order);
         let _ = d.send("/live/app/show", &[Arg::Str("Arranger".into())]);
         let mut report = vec![format!(
             "wrote the song on the Arrangement timeline: {} {}, {} bars, {}:{:02}, {placed} clips, each section its own chords (the scenes {}–{} hold the same sections, for jamming)",

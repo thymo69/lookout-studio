@@ -135,6 +135,11 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     if crate::overlay::is_tuner_ask(&l) {
         return Intent::Tuner;
     }
+    // "make the song darker": a change to the one there is, not a new song
+    let about_it = has(&["the song", "the track", "the beat", "the tune", "whole song", "my song", "this song", "this track", "this beat"]) && !has(&[" a song", " a track", " a beat", "new", "another", "listen", "recreate", "remake", "rebuild", "like the", "like this"]);
+    if has_session && about_it && Session::load().is_some_and(|mut s| !producer::revise(&mut s, q).is_empty()) {
+        return Intent::Change(q.to_string());
+    }
     if let Some((src, style)) = recreate::intent(q) {
         return Intent::Recreate(src, style, recreate::loop_bars_in(q));
     }
@@ -228,9 +233,15 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
     let (mut take, print) = theory::unlike(recent, || {
         let mut r = theory::Rand(theory::fresh());
         // nothing in the words names a style: any of them
-        let mut spec = if styled { producer::parse_request(req) } else { producer::parse_as(req, crate::lingo::pick(r.next()), None) };
+        let (mut spec, gn) = if styled {
+            (producer::parse_request(req), crate::lingo::genre(req))
+        } else {
+            let (st, gn) = crate::lingo::pick_any(r.next(), r.next());
+            (producer::parse_as(req, st, gn), gn)
+        };
+        let gn = gn.map(|g| g.names[0]);
         spec.seed ^= r.next();
-        let form = theory::roll_frame(&mut spec, given, song, &mut r);
+        let form = theory::roll_frame(&mut spec, given, song, gn, &mut r);
         let kinds = |s: &producer::Spec| s.form.iter().map(|x| x.kind.clone()).collect::<Vec<_>>();
         let rolled = kinds(&spec);
         let brief = crate::brief::read(req, &mut spec);
@@ -244,12 +255,19 @@ fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::F
         let leaned = memory::lean(&mut spec, &mut sounds, req);
         // the words win over habits
         sounds.extend(brief.sounds.clone());
-        theory::roll_music(&mut spec, req, form, &mut r);
+        theory::roll_music(&mut spec, req, form, gn, &mut r);
         let print = theory::fingerprint(&spec);
         (Take { spec, sounds, brief, leaned, sky, print: print.clone() }, print)
     });
     take.print = print;
     take
+}
+
+/// A fresh beat's spec for callers without a session to talk through (the `daw_sketch` tool).
+pub fn fresh_spec(req: &str) -> producer::Spec {
+    let t = compose(req, false, &crate::sky::now(), &theory::recent());
+    theory::remember(&t.print);
+    t.spec
 }
 
 pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
@@ -264,6 +282,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
                 }
             }
             theory::remember(&print);
+            producer::stop_song();
             let mut sess = Session::new(spec, 0);
             sess.sounds = sounds;
             memory::note_made("beat", &sess.spec, &req);
@@ -282,7 +301,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             // a lesson for next time (applied once you've done the same thing about twice)
             memory::learn_change(&before, &sess, &req);
             say(format!("changing: {}", did.join(", ")));
-            producer::build(&sess, true, true).map(|r| {
+            producer::apply_change(&before, &mut sess, true).map(|r| {
                 sess.save();
                 format!("{}\n{r}", did.join(", "))
             })
@@ -541,5 +560,95 @@ mod tests {
                 println!("  chords: {}", producer::sketch(&t.spec).chords.join(" "));
             }
         }
+    }
+
+    #[test]
+    fn a_change_after_a_song_edits_the_song() {
+        let t = super::compose("a pop song in A minor", true, &crate::sky::now(), &[]);
+        let mut before = Session::new(t.spec, 4);
+        before.spec.roll.as_mut().unwrap().wabi = false;
+        before.spec.dark = 0;
+        before.song = producer::song_plan(&before.spec).iter().enumerate().map(|(i, s)| (i, s.bars as f32 * 4.0)).collect();
+        let edit = |q: &str| {
+            let mut after = before.clone();
+            assert!(!producer::revise(&mut after, q).is_empty(), "{q}");
+            producer::song_edits(&before, &after)
+        };
+        // darker reaches the chords of every section that has them, and leaves the drums alone
+        let darker = edit("make it darker").unwrap();
+        assert_eq!(darker.len(), before.song.len());
+        assert!(darker.iter().filter(|p| p.contains(&"chords")).count() >= before.song.len() - 2, "{darker:?}");
+        assert!(darker.iter().all(|p| !p.contains(&"drums")), "{darker:?}");
+        // the mix and the sounds need no notes written; tempo neither
+        for q in ["louder drums", "swap the chords for a pad", "faster", "more reverb on the chords"] {
+            assert!(edit(q).unwrap().iter().all(|p| p.is_empty()), "{q}");
+        }
+        // another take changes the notes everywhere
+        assert!(edit("another take").unwrap().iter().all(|p| !p.is_empty()));
+    }
+
+    #[test]
+    fn words_about_the_song_change_it() {
+        let mut s = Session::new(producer::parse_request("a pop song"), 0);
+        s.song = vec![(0, 32.0)];
+        s.save();
+        for q in ["make the song darker", "make the beat faster", "make this track busier", "make it darker", "make the chorus darker"] {
+            assert!(matches!(route(q, true), Intent::Change(_)), "{q}: {:?}", route(q, true));
+        }
+        assert!(matches!(route("make a darker song", true), Intent::Song(_)));
+        assert!(matches!(route("make a new song", true), Intent::Song(_)));
+        // a key isn't a length
+        assert_eq!(crate::brief::target_secs("a pop song in a minor at 100 bpm"), None);
+        assert_eq!(crate::brief::target_secs("a song in a min"), None);
+        assert_eq!(crate::brief::target_secs("a minute long"), Some(60.0));
+    }
+
+    #[test]
+    fn nothing_named_ranges_over_styles_and_genres() {
+        let takes = twenty("make a song", true).into_iter().chain(twenty("make a beat", false)).collect::<Vec<_>>();
+        let styles: std::collections::BTreeSet<&str> = takes.iter().map(|t| t.spec.style.name()).collect();
+        let genres: std::collections::BTreeSet<&str> = takes.iter().map(|t| t.spec.roll.as_ref().unwrap().genre.as_str()).collect();
+        assert!(styles.len() >= 7 && genres.len() >= 10, "{styles:?} {genres:?}");
+        assert!(takes.iter().filter(|t| t.spec.style == Style::Lofi).count() <= 12);
+    }
+
+    #[test]
+    fn a_genre_brings_its_own_music() {
+        for (req, style, lo, hi) in [("a bossa nova song", Style::Lofi, 118.0, 138.0), ("a gqom beat", Style::DarkTechno, 124.0, 128.0), ("a city pop song", Style::Synthwave, 100.0, 118.0), ("a drill beat", Style::Trap, 138.0, 146.0)] {
+            for t in twenty(req, true) {
+                let r = t.spec.roll.as_ref().unwrap();
+                let c = crate::genres::craft(&r.genre).unwrap();
+                assert_eq!(t.spec.style, style, "{req}");
+                assert!((lo..=hi).contains(&t.spec.bpm), "{req} at {}", t.spec.bpm);
+                assert!(c.modes.contains(&r.mode) && c.bass.contains(&r.bass) && r.groove >= 1, "{req}");
+                let sk = producer::sketch(&t.spec);
+                assert!(!sk.parts.is_empty());
+            }
+        }
+        // a mood word isn't a genre: this stays synthwave
+        assert_eq!(producer::parse_request("a cinematic, uplifting synthwave anthem").style, Style::Synthwave);
+    }
+
+    #[test]
+    fn wabi_sabi_when_asked_and_now_and_then() {
+        let t = super::compose("a wabi sabi piano song", true, &crate::sky::now(), &[]);
+        let mut worn = t.spec.clone();
+        assert!(worn.roll.as_ref().unwrap().wabi);
+        worn.bars = 8;
+        worn.lead = true;
+        let mut clean = worn.clone();
+        clean.roll.as_mut().unwrap().wabi = false;
+        let (a, b) = (producer::sketch(&worn), producer::sketch(&clean));
+        let count = |s: &producer::Sketch| s.parts.iter().map(|p| p.notes.len()).sum::<usize>();
+        assert!(count(&a) < count(&b), "sparser");
+        assert!(a.parts.iter().flat_map(|p| &p.notes).all(|n| n.start >= 0.0 && n.start + n.dur <= 32.01 && n.vel > 0));
+        // the end is left open: not the home chord
+        let (end, _) = producer::section_spec(&worn, "outro");
+        assert_ne!(theory::harmony(&end).unwrap().last().unwrap().first[0], worn.root);
+        // "make it wabi sabi" and back
+        let mut s = Session::new(producer::parse_request("house"), 0);
+        assert!(!producer::revise(&mut s, "make it wabi sabi").is_empty() && s.spec.roll.as_ref().unwrap().wabi);
+        let some = (0..300).filter(|_| super::compose("a pop song", true, &crate::sky::now(), &[]).spec.roll.unwrap().wabi).count();
+        assert!((8..90).contains(&some), "{some} of 300");
     }
 }

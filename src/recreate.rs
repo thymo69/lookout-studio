@@ -387,7 +387,9 @@ pub fn guess_style_heard(bpm: f32, minor: bool, four: bool) -> Style {
         b if b >= 115.0 => if minor { Style::DarkTechno } else { Style::House },
         b if b >= 100.0 => Style::Pop,
         b if b >= 80.0 => Style::HipHop,
-        _ => Style::Lofi,
+        // slow: beats if there's a backbeat's worth of tempo, else washes
+        b if b >= 66.0 => Style::HipHop,
+        _ => Style::Ambient,
     }
 }
 

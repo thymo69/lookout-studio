@@ -213,7 +213,9 @@ fn call_tool(name: &str, a: &Value) -> Value {
             Err(e) => fail(e.to_string()),
         },
         "daw_sketch" => {
-            let mut spec = crate::producer::parse_request(a["request"].as_str().unwrap_or(""));
+            // everything the fields and words leave open is rolled fresh, as for studio_say
+            let key = a["key"].as_str().map(|k| format!(" in {k}")).unwrap_or_default();
+            let mut spec = crate::studio::fresh_spec(&format!("{} {}{key}", a["request"].as_str().unwrap_or(""), a["style"].as_str().unwrap_or("")));
             if let Some((r, m)) = a["key"].as_str().and_then(crate::producer::parse_key) {
                 spec.root = r;
                 spec.minor = m;
@@ -329,11 +331,12 @@ fn call_tool(name: &str, a: &Value) -> Value {
                     Err(e) => fail(e.to_string()),
                 };
             }
+            let before = sess.clone();
             let did = crate::producer::revise(&mut sess, &s("request"));
             if did.is_empty() {
                 return fail("didn't understand that change. Try: darker / brighter, busier / sparser, faster / slower / 92 bpm, in F minor, swap the piano for a pad, louder drums, more reverb on the lead, pan the chords left, no bass / bring back the bass, add a lead, make a chorus / bridge / intro, another take");
             }
-            match crate::producer::build(&sess, a["play"].as_bool().unwrap_or(true), true) {
+            match crate::producer::apply_change(&before, &mut sess, a["play"].as_bool().unwrap_or(true)) {
                 Ok(r) => {
                     sess.save();
                     text(format!("changed: {}\n{r}", did.join(", ")))
