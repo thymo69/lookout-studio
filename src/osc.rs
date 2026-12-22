@@ -127,10 +127,15 @@ pub fn decode(d: &[u8]) -> Option<(String, Vec<Arg>)> {
     Some((addr, args))
 }
 
+/// How long to wait for Live when it was there a moment ago.
+const BUSY: Duration = Duration::from_secs(45);
+
 /// A connection to the DAW's remote script.
 pub struct Daw {
     out: UdpSocket,
     replies: Option<UdpSocket>,
+    /// it has answered on this connection, so silence means it is busy, not absent
+    answered: std::cell::Cell<bool>,
 }
 
 impl Daw {
@@ -154,7 +159,7 @@ impl Daw {
         if let Some(r) = &replies {
             r.set_read_timeout(Some(Duration::from_millis(50)))?;
         }
-        Ok(Daw { out, replies })
+        Ok(Daw { out, replies, answered: Default::default() })
     }
 
     pub fn send(&self, addr: &str, args: &[Arg]) -> anyhow::Result<()> {
@@ -182,10 +187,15 @@ impl Daw {
         while r.recv(&mut buf).is_ok() {}
         r.set_nonblocking(false)?;
         self.send(addr, args)?;
+        // Live can stand still for many seconds (a big instrument loading, a menu held open): a
+        // song half written waits for it. Only for calls that always get a reply.
+        let sure = ["/get/", "/arrangement/", "/browser/"].iter().any(|w| addr.contains(w));
+        let wait = if self.answered.get() && sure { wait.max(BUSY) } else { wait };
         let until = Instant::now() + wait;
         while Instant::now() < until {
             if let Ok(n) = r.recv(&mut buf) {
                 if let Some((a, v)) = decode(&buf[..n]) {
+                    self.answered.set(true);
                     if a == addr {
                         return Ok(v);
                     }

@@ -1370,7 +1370,7 @@ pub fn duck(style: Style, part: &str, pump: i8) -> Option<Duck> {
 pub fn apply_sidechain(d: &Daw, track: usize, style: Style, part: &str, bpm: f32, pump: i8) -> Option<String> {
     for (i, dev) in devices(d, track).iter().enumerate().rev() {
         if dev == SIDECHAIN {
-            d.query("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
+            d.send("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
         }
     }
     let duck = duck(style, part, pump)?;
@@ -1499,7 +1499,7 @@ pub fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String
     }
     for (i, dev) in devs.iter().enumerate().rev() {
         if is_our_fx(dev) && dev != SIDECHAIN {
-            d.query("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
+            d.send("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
         }
     }
     let mut got = Vec::new();
@@ -2694,7 +2694,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         dressed.extend(finished(&tmp).parts.iter().filter(|p| !p.notes.is_empty()).map(|p| p.name.to_string()));
         let knobs = built.lines().find_map(|l| l.trim().strip_prefix("moving: ")).map(|m| m.split("; ").map(|x| x.split(':').next().unwrap_or("")).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         let d = Daw::connect()?;
-        let _ = d.query("/live/scene/set/name", &[Arg::Int(slot as i32), Arg::Str(format!("{} {kind} · {len} bars", i + 1))]);
+        let _ = d.send("/live/scene/set/name", &[Arg::Int(slot as i32), Arg::Str(format!("{} {kind} · {len} bars", i + 1))]);
         sess.sections.retain(|x| x.0 != slot);
         sess.sections.push((slot, kind.to_string()));
         order.push((slot, len as f32 * 4.0));
@@ -2722,7 +2722,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
                         delete_clip(&d, t, i);
                     }
                 }
-                let _ = d.query("/live/scene/set/name", &[Arg::Int(i as i32), Arg::Str(String::new())]);
+                let _ = d.send("/live/scene/set/name", &[Arg::Int(i as i32), Arg::Str(String::new())]);
                 sess.sections.retain(|x| x.0 != i);
             }
         }

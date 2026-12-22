@@ -59,6 +59,8 @@ class Live(threading.Thread):
         return 0.2 if part == os.environ.get("QUIET") else {"drums": 0.8, "bass": 0.68, "chords": 0.6, "lead": 0.62}.get(part, 0.6)
 
     def run(self):
+        # FREEZE=200:6 stands still for 6 s at message 200, as Live does now and then
+        freeze = [int(v) for v in os.environ.get("FREEZE", "0:0").split(":")]
         while True:
             try:
                 b, _ = self.s.recvfrom(65536)
@@ -66,6 +68,7 @@ class Live(threading.Thread):
                 continue
             addr, a = dec(b)
             self.n += 1
+            if self.n == freeze[0]: time.sleep(freeze[1])
             r = self.do(addr, a)
             if r is not None:
                 self.asked += 1
@@ -97,7 +100,7 @@ class Live(threading.Thread):
         if x == "/live/song/create_midi_track": T.append({"name": "MIDI", "dev": []}); return
         if x == "/live/track/set/name": T[a[0]]["name"] = a[1]; return
         if x == "/live/scene/get/name": return [a[0], self.scenes[a[0]]]
-        if x == "/live/scene/set/name": self.scenes[a[0]] = a[1]; return [a[0]]
+        if x == "/live/scene/set/name": self.scenes[a[0]] = a[1]; return  # Live sends no reply to this
         if x == "/live/scene/get/is_empty": return [a[0], int(not any(k[1] == a[0] for k in C))]
         if x == "/live/scene/fire": self.fired.append(a[0]); return
         if x == "/live/clip_slot/get/has_clip": return [a[0], a[1], int((a[0], a[1]) in C)]
@@ -112,7 +115,7 @@ class Live(threading.Thread):
             if len(a) > 2: ns = [n for n in ns if a[4] <= n[1] < a[4] + a[5]]
             return a[:2] + [v for n in ns for v in n]
         if x == "/live/track/get/devices/name": return [a[0]] + T[a[0]]["dev"]
-        if x == "/live/track/delete_device": T[a[0]]["dev"].pop(a[1]); return [a[0]]
+        if x == "/live/track/delete_device": T[a[0]]["dev"].pop(a[1]); return  # nor to this
         if x == "/live/browser/load": T[a[0]]["dev"].append(a[2]); return [a[0], a[2]]
         if x == "/live/device/sidechain": T[a[0]]["dev"][a[1]] = a[-1]; return [a[0]]
         if x.startswith("/live/device/get/parameters/"):
