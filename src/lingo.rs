@@ -95,24 +95,15 @@ pub const GENRES: &[Genre] = &[
 
 /// Genres with no style and no subgenre here yet: (word, the closest style, its name).
 const NEARBY: &[(&str, Style, &str)] = &[
-    ("rock", Darkwave, "rock"),
-    ("punk", Darkwave, "punk"),
-    ("grunge", Darkwave, "grunge"),
-    ("metal", Industrial, "metal"),
     ("gospel", Pop, "gospel"),
     ("latin", House, "latin"),
-    ("classical", Ambient, "classical"),
-    ("orchestral", Ambient, "orchestral"),
     ("soundtrack", Ambient, "film score"),
     ("film score", Ambient, "film score"),
-    ("country", Pop, "country"),
-    ("folk", Pop, "folk"),
     ("acoustic", Pop, "acoustic"),
     ("indie", Pop, "indie"),
     ("electro", House, "electro"),
     ("ballad", Pop, "ballad"),
     ("blues", HipHop, "blues"),
-    ("jazz", Lofi, "jazz"),
 ];
 
 /// Lower case, hyphens as spaces, single spaces, padded: so " uk drill " matches as words.
@@ -129,8 +120,16 @@ fn has_word(n: &str, w: &str) -> bool {
 /// over "techno"); "no dubstep" doesn't count.
 pub fn genre(text: &str) -> Option<&'static Genre> {
     let n = norm(text);
+    longest(&n, GENRES.iter().chain(crate::genres::MORE)).or_else(|| {
+        // "jazz" by itself is a genre; "jazzy lofi" and "house with classical strings" are not
+        let styled = Style::parse(&n.replace(" jazz ", " ")).is_some();
+        longest(&n, crate::genres::PLAIN.iter()).filter(|_| !styled)
+    })
+}
+
+fn longest(n: &str, table: impl Iterator<Item = &'static Genre>) -> Option<&'static Genre> {
     let mut best: Option<(&Genre, usize)> = None;
-    for gn in GENRES.iter().chain(crate::genres::MORE) {
+    for gn in table {
         for name in gn.names {
             if let Some(at) = n.find(&format!(" {name} ")) {
                 let before = n[..at].trim_end();
@@ -223,7 +222,7 @@ pub fn pick(seed: u64) -> Style {
 /// that names nothing gets.
 pub fn pick_any(style_seed: u64, genre_seed: u64) -> (Style, Option<&'static Genre>) {
     let st = pick(style_seed);
-    let on: Vec<&Genre> = GENRES.iter().chain(crate::genres::MORE).filter(|g| g.base == st).collect();
+    let on: Vec<&Genre> = GENRES.iter().chain(crate::genres::MORE).chain(crate::genres::PLAIN).filter(|g| g.base == st).collect();
     (st, on.get((genre_seed % (on.len() as u64 + 2)) as usize).copied())
 }
 
@@ -273,7 +272,13 @@ mod tests {
         assert_eq!(choose("a beat", Some(85.0)).0, HipHop);
         assert_eq!(choose("a happy catchy tune", None).0, Pop);
         // a nearby genre says so
-        assert_eq!(choose("a rock song", None).1, Why::Nearby("rock"));
+        assert_eq!(choose("a latin song", None).1, Why::Nearby("latin"));
+        // plain words name a tradition only when no style is named
+        assert_eq!(choose("a rock song", None).1, Why::Genre("rock"));
+        assert_eq!(choose("make a jazz song", None).1, Why::Genre("jazz"));
+        assert_eq!(choose("house with classical strings", None).0, House);
+        assert!(genre("house with classical strings").is_none() && genre("jazzy lofi").is_none());
+        assert_eq!(genre("math rock").unwrap().names[0], "math rock");
         // every style can come up from the sky
         let picked: std::collections::BTreeSet<&str> = (0..400u64).map(|s| pick(s.wrapping_mul(0x1234_5678_9abc_def1)).name()).collect();
         assert_eq!(picked.len(), Style::ALL.len());

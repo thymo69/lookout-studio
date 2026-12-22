@@ -815,10 +815,10 @@ mod tests {
         assert!(s.minor && s.dark > 0);
         let (s, _) = brief("a happy uplifting song");
         assert!(!s.minor && s.dark < 0);
-        let (s, b) = brief("a rock song");
-        assert_eq!(s.style, Style::Darkwave);
-        assert!(b.report().contains("no rock style yet"), "{}", b.report());
-        assert_eq!(s.bpm, Style::Darkwave.default_bpm());
+        let (s, b) = brief("an indie song");
+        assert_eq!(s.style, Style::Pop);
+        assert!(b.report().contains("no indie style yet"), "{}", b.report());
+        assert_eq!(s.bpm, Style::Pop.default_bpm());
         // a subgenre brings its tempo (its sounds come with the roll)
         let (s, b) = brief("a uk drill song with grimy slides");
         assert_eq!((s.style, s.bpm), (Style::Trap, 142.0));

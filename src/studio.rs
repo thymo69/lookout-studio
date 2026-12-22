@@ -580,6 +580,13 @@ mod tests {
         // the genre's own bass keeps turning up, and the rest of the band keeps changing
         assert!((5..=29).contains(&signature), "{signature}");
         assert!(names.len() > 40, "{}", names.len());
+        // a jazz song gets a played band
+        for _ in 0..10 {
+            let t = super::compose("make a jazz song", true, &sky, &[]);
+            let s = &t.spec.roll.as_ref().unwrap().sounds;
+            let real = |p: &str| { let n = s[p].trim_start_matches("sounds:"); crate::palette::family(n).is_some_and(|f| crate::palette::traits(n, f).real) };
+            assert!(real("bass") && real("chords"), "{s:?}");
+        }
         // words still win, and the take knows what plays it
         let t = super::compose("a house song with rhodes and upright bass", true, &sky, &[]);
         assert_eq!(t.spec.roll.as_ref().unwrap().sounds["bass"], "sounds:Upright Bass");
