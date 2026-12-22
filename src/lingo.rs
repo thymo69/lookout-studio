@@ -54,7 +54,7 @@ pub const GENRES: &[Genre] = &[
     g(&["tech house"], House, 126.0, M, 1, 0, &[("drums", "drums:Warehouse Stutter Kit"), ("bass", "sounds:Basic FM House Bass")], false, "rolling percussive groove"),
     g(&["progressive house", "big room", "festival house", "edm", "future house", "electro house"], House, 128.0, ANY, 1, -1, &[("chords", "sounds:Chord Anthem Pad"), ("lead", "sounds:Superstring Lead")], false, "anthem chords, supersaw lead"),
     g(&["lofi house", "lo fi house", "outsider house"], House, 122.0, M, 0, 0, &[("drums", "drums:Lo-Fi Tech Kit"), ("chords", "sounds:Lo-Fi Reso Pad")], false, "dusty drums and a reso pad"),
-    g(&["uk garage", "ukg", "2 step", "two step", "speed garage", "garage", "future garage"], House, 132.0, M, 1, 0, &[("drums", "drums:Garage Kit"), ("bass", "sounds:Deep Bass"), ("chords", "sounds:Chord Key Stabs")], false, "skippy garage kit, organ-ish stabs"),
+    g(&["uk garage", "ukg", "2 step", "two step", "garage"], House, 132.0, M, 1, 0, &[("drums", "drums:Garage Kit"), ("bass", "sounds:Deep Bass"), ("chords", "sounds:Chord Key Stabs")], false, "skippy garage kit, organ-ish stabs"),
     g(&["acid house"], House, 124.0, M, 1, 1, &[("bass", "sounds:Basic 303 Bass")], false, "a squelchy 303 line"),
     g(&["disco house", "nu disco", "french house", "filter house", "disco"], House, 120.0, MAJ, 0, -1, &[("bass", "sounds:Electric Bass Raw"), ("chords", "sounds:Chord Key Stabs")], false, "a funky bass and filtered stabs"),
     g(&["afro house", "afrobeats", "afrobeat", "afro"], House, 110.0, M, 1, 0, &[("drums", "drums:Percussion Core Kit")], false, "syncopated percussion"),
@@ -68,17 +68,17 @@ pub const GENRES: &[Genre] = &[
     g(&["detroit techno", "detroit"], DarkTechno, 128.0, M, 0, 0, &[("chords", "sounds:Chord Rave Pad")], false, "soulful pads over machine drums"),
     g(&["dub techno"], DarkTechno, 120.0, M, -1, 1, &[("chords", "sounds:Drubb Stabs")], false, "echoing dub chords"),
     // trance, hard dance
-    g(&["trance", "uplifting trance", "progressive trance"], House, 138.0, M, 1, -1, &[("lead", "sounds:Superstring Lead"), ("chords", "sounds:Chord Anthem Pad"), ("bass", "sounds:Basic Saw Bass")], false, "supersaws and rolling bass"),
+    g(&["trance"], House, 138.0, M, 1, -1, &[("lead", "sounds:Superstring Lead"), ("chords", "sounds:Chord Anthem Pad"), ("bass", "sounds:Basic Saw Bass")], false, "supersaws and rolling bass"),
     g(&["psytrance", "psy trance", "psy", "goa"], House, 145.0, M, 2, 1, &[("bass", "sounds:Basic Saw Bass"), ("lead", "sounds:Rave Signal")], false, "galloping bass, acid squiggles"),
     g(&["hardstyle"], Industrial, 150.0, M, 2, 1, &[], false, "distorted reverse-bass kicks"),
-    g(&["gabber", "hardcore"], Industrial, 180.0, M, 2, 2, &[], false, "distorted kicks at full speed"),
+    g(&["gabber", "hardcore", "gabba"], Industrial, 180.0, M, 2, 2, &[], false, "distorted kicks at full speed"),
     // drum and bass
     g(&["liquid", "liquid dnb", "liquid drum and bass", "liquid funk"], Jungle, 174.0, M, 0, -1, &[("chords", "sounds:Celestial Pad"), ("bass", "sounds:Basic Reese Bass")], false, "lush pads over a soft reese"),
     g(&["neurofunk", "neuro"], Jungle, 174.0, M, 2, 2, &[("bass", "sounds:Complex Neurologist Bass")], false, "a mangled, technical bass"),
     g(&["jump up", "jumpup"], Jungle, 174.0, M, 2, 0, &[("bass", "sounds:Bit Growl Bass")], false, "a bouncing, growling bass"),
     g(&["breakcore"], Jungle, 180.0, M, 2, 1, &[], true, "shredded breaks"),
     // bass music
-    g(&["dubstep", "brostep", "wobble", "wub"], Trap, 140.0, M, 1, 2, &[("bass", "sounds:Dub Wob Bass"), ("drums", "drums:Halfstep Kit")], false, "half-time drums, wobble bass"),
+    g(&["dubstep", "wobble", "wub"], Trap, 140.0, M, 1, 2, &[("bass", "sounds:Dub Wob Bass"), ("drums", "drums:Halfstep Kit")], false, "half-time drums, wobble bass"),
     g(&["future bass", "kawaii bass"], Trap, 150.0, MAJ, 1, -1, &[("chords", "sounds:Chord Rave Pad"), ("lead", "sounds:Basic Glide Lead")], false, "big detuned chords"),
     g(&["hyperpop", "digicore"], Pop, 160.0, MAJ, 2, -1, &[("lead", "sounds:Superstring Lead"), ("drums", "drums:808 Core Kit")], false, "loud, bright, everything maxed"),
     // pop and wave

@@ -76,6 +76,8 @@ pub const HELP: &str = "say it in plain words:\n\
   put it on the timeline · check the mix · mix it like an engineer · explain the mix\n\
   it's muddy · too boomy · I can't hear the lead · make it wider · more air\n\
   more creative flavor · add ghost notes · double the lead · stutter the chords\n\
+  flip a vocal sample · flip it again · reverse the sample · another sample · no sample\n\
+  a rolling bass line · make the bass wobble · another bass line · gate the chords · add a fake drop\n\
   give me two versions · pick B · I love this · I hate the bass · what's my taste\n\
   richer chords · add a tritone sub · reharmonize it · add a key change · plagal cadence\n\
   change the chords to Am F C E7 · use ii V I · make the melody ache · use slash chords\n\
@@ -97,6 +99,10 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     let q = q.trim();
     let l = q.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
+    // "flip a vocal sample" with nothing open starts something from one
+    if !has_session && ["flip ", "chop ", "sample "].iter().any(|w| l.starts_with(w)) && crate::flip::wants(q) {
+        return Intent::Sketch(q.to_string());
+    }
     // the shortcuts
     if let Some(r) = l.strip_prefix('/') {
         let (cmd, rest) = r.split_once(' ').unwrap_or((r, ""));
@@ -195,7 +201,9 @@ pub fn route(q: &str, has_session: bool) -> Intent {
         let elsewhere = l.starts_with("remember") || l.starts_with("forget") || has(&["jam", "timeline", "arrangement", "into a song", "make it a song", "the mix", "my mix", "listen", "play the", "play my", "what i'm playing", "my loop"]);
         // the engineer's words ("the mix is muddy", "add ghost notes")
         let question = q.ends_with('?') || ["how ", "what ", "why ", "is ", "does ", "remember", "forget"].iter().any(|w| l.starts_with(w));
-        if !another_one && !question && !crate::brief::is_song_brief(q) && Session::load().is_some_and(|s| crate::harmony::is_mine(q, &s) || crate::engineer::is_mine(q, &s)) {
+        // "flip a guitar loop and make it darker" is about the open song, not a new loop
+        let flips = ["flip ", "chop ", "sample ", "reverse "].iter().any(|w| l.starts_with(w));
+        if (!another_one || flips) && !question && !crate::brief::is_song_brief(q) && Session::load().is_some_and(|s| crate::harmony::is_mine(q, &s) || crate::engineer::is_mine(q, &s) || !crate::flip::direct(&mut s.clone(), q).0.is_empty() || !crate::bass::direct(&mut s.clone(), q).0.is_empty()) {
             return Intent::Change(q.to_string());
         }
         if !another_one && !elsewhere && !crate::brief::is_song_brief(q) && crate::shape::wants_new(q, true).is_none() {
@@ -387,6 +395,7 @@ fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fing
         // the words win over habits
         sounds.extend(brief.sounds.clone());
         theory::roll_music(&mut spec, req, form, gn, &sounds, &used, &mut r);
+        crate::flip::settle(&mut spec, req);
         if let Some(k) = &like {
             k.feel(&mut spec);
         }

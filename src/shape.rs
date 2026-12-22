@@ -376,7 +376,7 @@ fn bend(plan: &mut Vec<Section>, a: Arc) -> bool {
 }
 
 /// The sections a direction is about, and what to call them.
-fn sections(t: &str, plan: &[Section]) -> Option<(Vec<usize>, String)> {
+pub(crate) fn sections(t: &str, plan: &[Section]) -> Option<(Vec<usize>, String)> {
     let kinds: &[(&str, &[&str])] = &[
         ("intro", &["intro", "introduction"]),
         ("prechorus", &["prechorus", "pre chorus", "build up", "buildup", "riser"]),
@@ -653,13 +653,13 @@ fn another(sess: &mut Session, p: &str, bright: Option<bool>) -> Option<String> 
 }
 
 /// Which parts play in a section now.
-fn playing(sec: &Section, spec: &Spec) -> Vec<String> {
+pub(crate) fn playing(sec: &Section, spec: &Spec) -> Vec<String> {
     if !sec.only.is_empty() {
         return sec.only.clone();
     }
     let kind = producer::kind_word(&sec.kind);
     let (s, out) = producer::section_spec(spec, kind);
-    ["drums", "break", "bass", "chords", "lead"].iter().filter(|p| !out.contains(p) && (**p != "lead" || s.lead) && (**p != "break" || spec.breaks)).map(|p| p.to_string()).collect()
+    ["drums", "break", "bass", "chords", "lead", "sample"].iter().filter(|p| !out.contains(p) && (**p != "lead" || s.lead) && (**p != "break" || spec.breaks) && (**p != "sample" || crate::flip::sample(spec).is_some())).map(|p| p.to_string()).collect()
 }
 
 fn step(v: &mut i8, by: i8) {
@@ -942,6 +942,9 @@ return vec![format!("no {list} until {name}")];
                         if *p == "break" {
                             sess.spec.breaks = true;
                         }
+                        if *p == "sample" && crate::flip::sample(&sess.spec).is_none() {
+                            crate::flip::direct(sess, "add a sample");
+                        }
                         if !now.iter().any(|x| x == p) {
                             now.push(p.to_string());
                         }
@@ -1212,7 +1215,9 @@ pub fn direct(sess: &mut Session, request: &str, first: bool) -> Vec<String> {
         // a plain change stays with the plain words unless it's about a place or a complaint
         let c2 = [" a bit ", " a little ", " a lot "].iter().fold(c.clone(), |t, w| t.replace(w, " "));
         let sec = sections(&c, &plan);
-        if sec.is_some() && ["add a", "add an", "make a", "make an", "write a", "write an", "give me a", "give it a", "new"].iter().any(|w| c2.contains(&format!(" {w} "))) && !has(&c, &["make a bigger"]) && arcs(&c).is_empty() {
+        if sec.is_some() && ["add a", "add an", "make a", "make an", "write a", "write an", "give me a", "give it a", "new"].iter().any(|w| c2.contains(&format!(" {w} "))) && !has(&c, &["make a bigger"]) && arcs(&c).is_empty()
+            // ("add a sample to the verse" is about the verse there is)
+            && (parts(&c).is_empty() || !has(&c, &["to the", "in the", "into the"])) {
             any = true;
             did.extend(producer::revise_one(sess, &c));
             continue;

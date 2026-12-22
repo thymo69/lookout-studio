@@ -10,7 +10,7 @@ The playhead moves (eight times as fast after the first seconds) and the meters 
 gives that part a first instrument that makes no sound, QUIET=bass one that is far too quiet: the
 request "wait 20" lets it listen along, then prints what it did about it.
 """
-import json, os, socket, struct, subprocess, sys, tempfile, threading, time
+import glob, json, os, socket, struct, subprocess, sys, tempfile, threading, time
 
 # As AbletonOSC does, everything that has arrived is answered at once, every TICK seconds (0.1 in Live)
 PORT = int(os.environ.setdefault("LOOKOUT_OSC_PORT", "11010"))  # not Live's own, so Live can be open
@@ -46,7 +46,7 @@ class Live(threading.Thread):
         self.s.bind(("127.0.0.1", PORT))
         self.tracks, self.scenes, self.clips, self.arr = [], [""], {}, {}
         self.n = self.asked = 0
-        self.fired, self.unknown, self.errors = [], set(), []
+        self.fired, self.unknown, self.errors, self.tuned = [], set(), [], {}
         self.tempo, self.playing = 120.0, 0
         self.t0, self.vol, self.first = time.time(), {}, {}
 
@@ -130,9 +130,16 @@ class Live(threading.Thread):
         if x == "/live/browser/load": T[a[0]]["dev"].append(a[2]); return [a[0], a[2]]
         if x == "/live/device/sidechain": T[a[0]]["dev"][a[1]] = a[-1]; return [a[0]]
         if x.startswith("/live/device/get/parameters/"):
-            return a[:2] + {"name": ["Device On", "Filter Cutoff", "Reverb Decay"], "value": [1.0, 0.5, 0.5], "min": [0.0] * 3, "max": [1.0] * 3}[x.split("/")[-1]]
-        if x == "/live/clip/automate": return [1]
-        if x == "/live/simpler/slice": return [a[0], 16, 0, "", 0, 0]
+            return a[:2] + {"name": ["Device On", "Filter Cutoff", "Reverb Decay", "Transpose"], "value": [1.0, 0.5, 0.5, 0.0], "min": [0.0] * 3 + [-48.0], "max": [1.0] * 3 + [48.0]}[x.split("/")[-1]]
+        if x == "/live/clip/automate":
+            if a[3] == 3: self.tuned[T[a[0]]["name"]] = self.tuned.get(T[a[0]]["name"], 0) + (len(a) - 4) // 2
+            return [1]
+        if x == "/live/simpler/slice":
+            # Live's own loop if it's on this PC, cut in even parts, so the listening is real
+            f = next(iter(glob.glob("C:/ProgramData/Ableton/*/Resources/Core Library/Samples/Loops/*/*/" + glob.escape(T[a[0]]["dev"][0]) + ".[wa][ai][vf]")), "")
+            n = int(os.environ.get("SLICES", 16))
+            size = os.path.getsize(f) // 6 if f else 0
+            return [a[0], n, 0, f.replace("\\", "/"), size, 44100] + [i * size // n for i in range(n)] if f else [a[0], n, 0, "", 0, 0]
         if x == "/live/arrangement/clear": self.arr[a[0]] = []; return [a[0]]
         if x == "/live/arrangement/place":
             if (a[0], a[1]) not in C: return [a[0], a[2], 0.0]
@@ -183,6 +190,7 @@ def main():
         ask(q)
     print("tracks", [(t["name"], t["dev"]) for t in live.tracks])
     print("unanswered addresses:", sorted(live.unknown))
+    print("sample chops tuned:", live.tuned)
     print("errors:", live.errors[:10], len(live.errors))
     if os.environ.get("COUNT"): print("messages:", sorted(live.count.items(), key=lambda x: -x[1])[:20])
     p.kill()

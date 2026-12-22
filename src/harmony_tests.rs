@@ -221,8 +221,8 @@ fn words_move_the_harmony() {
     assert!(r.color == 1 && d.contains("darker"), "{d}");
     let mut s = base.clone();
     revise(&mut s, "add a tritone sub");
-    assert!(revise(&mut s, "add a tritone sub")[0].starts_with("it already has"));
-    assert!(revise(&mut s, "no tritone sub")[0].starts_with("without"));
+    assert!(revise(&mut s, "add a tritone sub")[0].starts_with("already in it"));
+    assert!(revise(&mut s, "no tritone sub")[0].starts_with("taken out"));
     assert!(s.spec.roll.as_ref().unwrap().moves.is_empty());
     // not ours
     for q in ["make it darker", "swap the chords for a pad", "louder drums", "the middle drags", "new chords in the chorus", "less reverb", "what are the chords"] {

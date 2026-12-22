@@ -175,6 +175,13 @@ const TERMS: &[Term] = &[
     (&["passing note", "passing tone", "passing chord"], "Something on the way between two places that belong. It's allowed to clash because it doesn't stay.", "", "add a secondary dominant"),
     (&["tresillo"], "Three hits across two beats' worth of eighths, 3 + 3 + 2. It leans against the beat, and half the world's dance music is built on it.", "", "busier"),
     (&["syncopation"], "Hits where the beat isn't. The body fills in the missing beat, and that's what makes it move.", "", "busier"),
+    (&["sample flip", "flipping a sample", "flip a sample", "sample chopping", "chopping a sample"], "Cutting a recording into slices and playing them as something new: another order, another pitch, another rhythm. The ear knows the voice but not the tune.", "", "flip a vocal sample"),
+    (&["reese", "reese bass"], "A low held note made of saws slightly out of tune with each other, so it churns by itself. Jungle and garage live on it.", "", "make it a long reese bass"),
+    (&["trance gate", "gate"], "A held sound switched on and off in rhythm. The chord stays, the rhythm is cut out of it.", "", "gate the chords"),
+    (&["fake drop"], "The build ends, one hit lands, then nothing for a moment. The real drop hits harder because the first one didn't come.", "", "add a fake drop"),
+    (&["half time", "halftime"], "The snare moves to the third beat, so the drums feel half as fast while everything else keeps running.", "", "half time switch"),
+    (&["2 step", "two step", "2-step"], "A garage beat with kicks left out, so the bass and hats have to carry you over the hole.", "", "a skippy bass line"),
+    (&["rolling bass", "rolling bassline"], "Bass in 16ths that leaves room for every kick. The two never touch, so both can be loud.", "", "a rolling bass line"),
     (&["polyrhythm"], "Two ways of counting at once, like threes over fours. They drift apart and meet again, and the meeting is the reward.", "", "add a polyrhythm"),
     (&["chord progression"], "Chords in an order that leaves home, builds a pull, and comes back or refuses to.", "M:I IV V I|m:i iv V i", "new chords"),
     (&["dorian"], "Minor with a raised sixth: sad but moving. Its fourth chord is major.", "i IV", "make it dorian"),
@@ -308,6 +315,7 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
             2 => "It walks: a note on every beat, stepping through the chord and arriving next to the following root. That's what makes it swing forward.".to_string(),
             3 => "It plays with the kick, hit for hit, so the two sound like one big instrument.".into(),
             4 => "It plays a tresillo, 3 + 3 + 2: the hits land across the beat, which is why it makes you move.".into(),
+            k if crate::bass::why(k).is_some() => format!("It's {}. {}", crate::bass::name(k), crate::bass::why(k).unwrap()),
             _ => format!("It plays the {} way: mostly the root of each chord, so your ear always knows where the harmony is.", s.style.name()),
         });
         let turned: Vec<String> = harmony(&s).unwrap_or_default().iter().filter(|b| b.bass != b.first[0]).map(|b| format!("{}{}/{}", note(b.first[0], &s), crate::harmony::suffix(&b.first), note(b.bass, &s))).collect::<std::collections::BTreeSet<_>>().into_iter().collect();

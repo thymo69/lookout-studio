@@ -163,7 +163,7 @@ pub struct Roll {
     pub comp: u8,
     /// 0 = the style's own beat, else `groove(style)[n - 1]`
     pub groove: u8,
-    /// 0 the style's line, 1 pedal, 2 walking, 3 locked to the kick, 4 tresillo
+    /// 0 the style's line, 1 pedal, 2 walking, 3 locked to the kick, 4 tresillo, then `bass::LINES`
     pub bass: u8,
     pub swing: f32,
     /// (beat in the bar, length, scale steps from the phrase's centre)
@@ -213,6 +213,19 @@ pub struct Roll {
     /// no bass under the chords: they keep their roots
     #[serde(default)]
     pub alone: bool,
+    /// what the sample does, if there's one in `sounds` (`flip::WAYS`), and its own dice
+    #[serde(default)]
+    pub flip: u8,
+    #[serde(default)]
+    pub flip_seed: u64,
+    #[serde(default)]
+    pub reverse: bool,
+    /// the sample up a fifth (1) or down a fourth (-1)
+    #[serde(default)]
+    pub repitch: i8,
+    /// how many times the break was chopped again
+    #[serde(default)]
+    pub rechop: u8,
 }
 
 /// The chords of a clip, bar by bar, or None when the words, the player or an older session
@@ -755,12 +768,9 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
     let comp_n = if wabi { r.pick(&[0, 3]) } else { r.below(5) as u8 };
     let sounds = band(spec, genre, comp_n, wabi, asked, used, r);
     let bass = match spec.style {
-        _ if c.is_some() => r.pick(c.unwrap().bass),
-        Style::Ambient => r.pick(&[0u8, 0, 1]),
-        // these live on their own bass line
-        Style::Trap | Style::WitchHouse | Style::Ebm => r.pick(&[0u8, 0, 3, 4]),
-        _ => r.pick(&[0u8, 1, 2, 3, 4]),
+        _ => r.pick(crate::bass::suits(spec.style, c.map(|c| c.bass))),
     };
+    let bass = crate::bass::asked(&t).unwrap_or(bass);
     spec.roll = Some(Roll {
         mode,
         prog,
@@ -791,12 +801,18 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         lean: false,
         to: 0,
         alone: false,
+        flip: 0,
+        flip_seed: 0,
+        reverse: false,
+        repitch: 0,
+        rechop: 0,
     });
     // chords written out in the words are played as written
     harmony::give(spec, text, true);
     harmony::colour(spec, text, genre);
     let touches = crate::engineer::roll(spec, &t);
     spec.roll.as_mut().unwrap().touches = touches;
+    crate::flip::roll(spec, &t, asked, used);
 }
 
 /// The instruments for a take. `asked` holds the sounds the words chose.
@@ -1041,7 +1057,8 @@ pub fn describe(spec: &Spec) -> String {
     if !spec.form.is_empty() {
         v.push(format!("{}{}", if r.form.is_empty() { String::new() } else { format!("{}: ", r.form) }, spec.form.iter().map(|s| format!("{} {}", s.kind, s.bars)).collect::<Vec<_>>().join(" · ")));
     }
-    v.push(["the style's own bass line", "a pedal bass", "a walking bass", "bass locked to the kick", "a tresillo bass"][r.bass as usize % 5].into());
+    v.push(crate::bass::name(r.bass).into());
+    v.extend(crate::flip::says(spec));
     v.extend(harmony::MOVES.iter().filter(|m| r.moves.iter().any(|x| x == m.name)).map(|m| m.says.split(':').next().unwrap_or(m.says).to_string()));
     if r.slash {
         v.push("inversions in the bass".into());

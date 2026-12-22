@@ -92,7 +92,7 @@ fn a_take_has_a_few_touches_that_suit_it() {
             let mut s = sess("make a house beat").spec;
             (s.style, s.seed) = (st, i * 7919);
             let t = roll(&s, "");
-            assert!((2..=4).contains(&t.len()) || st == Style::Ambient && t.len() == 2, "{st:?} {t:?}");
+            assert!((2..=6).contains(&t.len()) || st == Style::Ambient && t.len() == 2, "{st:?} {t:?}");
             assert_eq!(t, roll(&s, ""), "the same take twice");
             seen.extend(t);
         }
@@ -191,4 +191,45 @@ fn dry_parts_stay_dry_and_it_says_so() {
 fn ghost_notes_are_no_picture() {
     assert!(crate::shape::picture("a dub techno song with ghost notes").is_none());
     assert!(crate::shape::picture("music for a ghost town").is_some());
+}
+
+#[test]
+fn a_gate_has_something_to_cut_even_in_stabs() {
+    let mut s = sess("make a house beat").spec;
+    s.bars = 8;
+    s.roll.as_mut().unwrap().touches = vec!["gate".into()];
+    let stab = |t: f32| Note { pitch: 60, start: t, dur: 0.3, vel: 90 };
+    let mut parts = vec![Part { name: "chords", notes: (0..32).map(|b| stab(b as f32 + 0.5)).collect() }];
+    play(&s, "drop", &mut parts);
+    let n = &parts[0].notes;
+    assert!(n.len() > 60 && n.iter().all(|x| x.dur < 0.2), "{}", n.len());
+    assert!(n.windows(2).all(|w| w[1].start - w[0].start > 0.2), "one line of 16ths");
+}
+
+#[test]
+fn the_drop_tricks_do_what_they_say() {
+    let mut s = sess("make a house beat").spec;
+    s.bars = 8;
+    let every = |p: u8, dur: f32| (0..32).map(|b| Note { pitch: p, start: b as f32, dur, vel: 90 }).collect::<Vec<_>>();
+    let band = || vec![Part { name: "drums", notes: every(36, 0.2) }, Part { name: "bass", notes: every(36, 0.9) }, Part { name: "chords", notes: every(60, 0.9) }, Part { name: "lead", notes: every(72, 0.9) }];
+    let mut with = |t: &str, kind: &str| {
+        s.roll.as_mut().unwrap().touches = vec![t.into()];
+        let mut p = band();
+        play(&s, kind, &mut p);
+        p
+    };
+    let quiet = |p: &Part, a: f32, b: f32| !p.notes.iter().any(|n| n.start + n.dur > a + 0.01 && n.start < b - 0.01);
+    let p = with("fakeout", "drop");
+    assert!(p[..3].iter().all(|x| quiet(x, 1.0, 4.0) && !quiet(x, 0.0, 1.0) && !quiet(x, 4.0, 5.0)) && !quiet(&p[3], 1.0, 4.0));
+    let p = with("strip", "drop");
+    assert!(quiet(&p[2], 0.0, 8.0) && !quiet(&p[1], 0.0, 8.0) && !quiet(&p[2], 8.0, 9.0));
+    let p = with("trade", "drop");
+    assert!((0..32).all(|b| !quiet(&p[1], b as f32, b as f32 + 1.0) || !quiet(&p[2], b as f32, b as f32 + 1.0)), "somebody always plays");
+    assert!(quiet(&p[1], 6.0, 8.0) && quiet(&p[2], 2.0, 6.0));
+    let p = with("halftime", "drop");
+    assert_eq!(p[0].notes.iter().filter(|n| n.pitch == producer::KICK && (16.0..24.0).contains(&n.start)).count(), 4);
+    let p = with("switch", "drop");
+    assert!(p[1].notes.windows(2).all(|w| w[0].start <= w[1].start));
+    // the verse is left alone
+    assert!(with("fakeout", "verse").iter().zip(band()).all(|(a, b)| a.notes == b.notes));
 }

@@ -413,3 +413,33 @@ Rules, no model. Every take composes its harmony from these, and plain words cha
 - **Questions**: "what is a tritone sub" is answered with the chords in the open song's key.
 
 `cargo test takes_to_read -- --ignored --nocapture` prints fresh takes: chords, chorus and tune.
+
+## Club production (`src/bass.rs`, `src/flip.rs`)
+
+Rules, no model, like the rest.
+
+- **Bass lines** are two bars long, a phrase and its answer: sequenced (EBM), galloping (psy),
+  offbeat and rolling (trance), skippy and warping (garage), donk, reese, wobble, acid, sliding 808,
+  question and answer (neuro), log drum, stabs, rumble, and one spread evenly over an odd count. They
+  follow each chord and its scale, turn around every fourth bar, and each take moves a few accents.
+  "a rolling bass line", "make the bass wobble", "another bass line", "explain the bass".
+- **Genres** added: speed garage, future garage, bass house, donk, UK bass, brostep, deep dubstep, nu
+  skool breaks; uplifting, progressive, tech and hard trance; old school EBM, futurepop, aggrotech,
+  electro industrial, new beat. Each has its own beats, forms, chords and bass lines.
+- **Drop tricks** (touches): fake drop, stripped drop, half-time switch, bass and chords trading places,
+  gated chords, bass switch-up, octave dive, triplet fill.
+- **Sample flipping**: a loop from Live's library (or yours: "flip my choir recording", if it's in Live's
+  User Library) goes on its own `Lookout sample` track, cut in eighths by Simpler. Lookout listens to
+  the slices, takes two runs of four and four strong hits, and plays them as a hook: chopped, in
+  phrases, gated, stuttered, as an instrument, or as replies. The verse only hears answers, the build
+  speeds up on one chop, the drop gets all of it. A slice with one clear pitch is tuned to the chord
+  under it by automating Simpler's Transpose; the rest move with the sample's key, read from the
+  file's name or heard. Without a name and without a sure key, they stay at their own pitch.
+  "flip a vocal sample", "flip it again", "reverse the sample", "pitch the sample up", "gate the sample",
+  "another sample", "no sample". Compressed AIFF-C loops can't be listened to.
+- `/live/simpler/slice` takes two more arguments (warp mode, backwards), so the AbletonOSC addition has to
+  be the current one for reversed samples.
+
+`TAKE="uk garage" cargo test flip::tests::takes_to_read -- --ignored --nocapture` prints takes as grids.
+`LOOPS=<Core Library/Samples/Loops/Tonal> cargo test hears_the_loops -- --ignored --nocapture` compares
+the key it hears with the key each loop is labelled with.

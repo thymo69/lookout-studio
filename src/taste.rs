@@ -100,7 +100,7 @@ pub fn features(spec: &Spec, asked: &BTreeMap<String, String>, only: Option<&str
                 on(w.into(), 0.5);
             }
         }
-        on(format!("bass line: {}", ["the style's own", "pedal", "walking", "with the kick", "tresillo"][r.bass as usize % 5]), 0.5);
+        on(format!("bass line: {}", ["the style's own", "pedal", "walking", "with the kick", "tresillo"].get(r.bass as usize).copied().unwrap_or_else(|| crate::bass::name(r.bass))), 0.5);
     }
     out
 }

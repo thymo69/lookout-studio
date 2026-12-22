@@ -426,7 +426,7 @@ pub fn follow(sess: &Session, tell: impl Fn(String) + Send + 'static) {
 
 fn listen_along(sess: &Session, run: u64) -> Option<String> {
     let when = producer::sounding(sess);
-    let mut parts: Vec<Along> = ["drums", "break", "bass", "chords", "lead"].iter().filter(|p| when.iter().any(|w| w.2.contains(p))).map(|p| Along { part: p.to_string(), ..Default::default() }).collect();
+    let mut parts: Vec<Along> = ["drums", "break", "bass", "chords", "lead", "sample"].iter().filter(|p| when.iter().any(|w| w.2.contains(p))).map(|p| Along { part: p.to_string(), ..Default::default() }).collect();
     let total = when.last()?.1;
     let names = Daw::connect().ok().and_then(|d| producer::track_names(&d).ok())?;
     let track = |p: &str| names.iter().position(|n| n.eq_ignore_ascii_case(&format!("Lookout {p}")));

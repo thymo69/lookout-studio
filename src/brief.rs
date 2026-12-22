@@ -325,7 +325,11 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
     const BRIGHT: &[&str] = &["hopeful", "uplifting", "happy", "joyful", "joyous", "bright", "sunny", "cheerful", "triumphant", "euphoric", "optimistic", "celebratory", "shiny", "glossy", "sparkly", "summery", "feel-good"];
     const BUSY: &[&str] = &["energetic", "driving", "epic", "triumphant", "intense", "hype", "euphoric", "pumping", "powerful", "anthemic", "explosive", "slap", "slaps", "bang", "bangs", "banger", "knock", "knocks", "hard-hitting", "punchy", "heavy", "turnt", "rowdy", "bouncy", "groovy", "crispy", "snappy"];
     const CALM: &[&str] = &["chill", "calm", "soft", "gentle", "relaxed", "mellow", "dreamy", "laid-back", "peaceful", "tender", "intimate", "quiet", "delicate", "smooth", "silky", "buttery", "vibey", "floaty", "airy", "spacey", "sleepy", "cozy", "lazy"];
-    let any = |list: &[&'static str]| -> Option<&'static str> { list.iter().copied().find(|x| has_word(x)) };
+    let any = |list: &[&'static str]| -> Option<&'static str> {
+        // the "uplifting" in "uplifting trance" is the genre's name (it's in minor), not a wish
+        let name = |x: &str| genre.is_some_and(|g| g.names.iter().any(|n| t.contains(n) && n.split(' ').any(|p| p == x)));
+        list.iter().copied().find(|x| has_word(x) && !name(x))
+    };
     if let Some(m) = any(SAD) {
         spec.dark = (spec.dark + 1).min(2);
         if key_given.is_none() && !spec.style.is_dark() {

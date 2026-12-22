@@ -732,10 +732,10 @@ fn clause(sess: &mut Session, raw: &str) -> Option<String> {
         let says = match (on, off) {
             (Some(i), true) => {
                 r.moves.remove(i);
-                format!("without {}", m.says)
+                format!("taken out: {}", m.says)
             }
-            (None, true) => return Some(format!("it doesn't have {} already", m.says)),
-            (Some(_), false) => return Some(format!("it already has {}", m.says)),
+            (None, true) => return Some(format!("not in it: {}", m.says)),
+            (Some(_), false) => return Some(format!("already in it: {}", m.says)),
             (None, false) if add_move(r, m.name) => m.says.to_string(),
             (None, false) => return Some(format!("no place for {} in {}: ask for new chords first", m.says.split(':').next().unwrap_or(m.says), numerals(r).join(" "))),
         };

@@ -2,7 +2,7 @@ diff --git a/abletonosc/view.py b/abletonosc/view.py
 index 76aefec..65118aa 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -48,3 +48,304 @@ class ViewHandler(AbletonOSCHandler):
+@@ -48,3 +48,321 @@ class ViewHandler(AbletonOSCHandler):
          self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
          self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
          self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
@@ -82,9 +82,12 @@ index 76aefec..65118aa 100644
 +                    return None
 +            return run
 +
-+        # /live/simpler/slice (track, device, division) -> (track, slices, beats)
++        # /live/simpler/slice (track, device, division, warp mode, backwards)
++        #   -> (track, slices, beats, file, length, sample rate, each slice's start)
 +        # Puts a Simpler holding a loop into Slicing mode, warped (so it follows the tempo),
 +        # cut on a beat grid: division 0 = 1/16, 2 = 1/8, 4 = 1/4. Slice n plays from MIDI note 36 + n.
++        _turned = {}
++
 +        def simpler_slice(params: Optional[Tuple] = ()):
 +            track_index = int(params[0])
 +            device_index = int(params[1]) if len(params) > 1 else 0
@@ -95,8 +98,22 @@ index 76aefec..65118aa 100644
 +            sample = device.sample
 +            if sample is None:
 +                raise ValueError("that Simpler has no sample")
++            # turned round if asked (1) or back if not (0); without the argument it stays as it is.
++            # Live writes the turned file to a folder of its own; the file we turned last is kept
++            # too, so asking again never turns it twice.
++            if len(params) > 4:
++                now = str(sample.file_path)
++                turned = now == _turned.get(track_index) or "reverse" in "/".join(now.replace("\\", "/").lower().split("/")[-2:-1])
++                if turned != bool(int(params[4])):
++                    device.reverse()
++                    sample = device.sample
++                    _turned[track_index] = str(sample.file_path) if not turned else None
 +            sample.warping = True
-+            sample.warp_mode = 0  # Beats
++            # Beats for drums; 1 is Tones, for voices and instruments
++            try:
++                sample.warp_mode = int(params[3]) if len(params) > 3 else 0
++            except Exception:
++                sample.warp_mode = 0
 +            device.playback_mode = 2  # Slicing
 +            sample.slicing_style = 1  # Beat
 +            sample.slicing_beat_division = division

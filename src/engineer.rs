@@ -58,6 +58,7 @@ pub fn plan(style: Style, part: &str) -> Strip {
         // the box out of the kit
         "drums" => Strip { low: if kick { 1.5 } else { -1.0 }, mid: -2.0, mid_hz: 400.0, high: 1.0, ..flat },
         // the break leaves the bottom to the kick
+        "sample" => Strip { cut: true, low: -3.0, mid: -1.5, mid_hz: 400.0, high: 1.0, ..flat },
         "break" => Strip { cut: true, low: -2.0, mid: -1.5, mid_hz: 350.0, high: 1.0, ..flat },
         "bass" => Strip { low: if kick { -1.5 } else { 1.5 }, mid: -2.0, mid_hz: 300.0, mono: true, ..flat },
         "chords" => Strip { cut: true, low: -3.0, mid: -2.5, mid_hz: 350.0, width: 1.15, ..flat },
@@ -225,7 +226,7 @@ pub fn explain(sess: &Session) -> String {
 pub struct Touch {
     pub name: &'static str,
     /// one from each family at a time when a take rolls: 0 the turn of the phrase, 1 the groove,
-    /// 2 the tune, 3 the arrangement
+    /// 2 the tune, 3 the arrangement; in club music also 4 the drop, 5 the bass and the gate
     family: u8,
     pub says: &'static str,
     /// words that ask for it
@@ -247,7 +248,18 @@ pub const TOUCHES: &[Touch] = &[
     Touch { name: "reveal", family: 3, says: "the hats held back for the first half of the quieter sections", words: &["hold the hats back", "hats come in later", "bring the hats in later"] },
     Touch { name: "late", family: 3, says: "the bass comes in two bars after the verse starts", words: &["bass comes in late", "late bass", "hold the bass back"] },
     Touch { name: "swell", family: 3, says: "the chords swell across every four bars", words: &["swell", "swells", "chords swell"] },
+    Touch { name: "strip", family: 4, says: "the drop opens on drums and bass alone; everything else lands two bars later", words: &["strip the drop", "stripped drop", "strip it back in the drop", "drums and bass only", "bare drop"] },
+    Touch { name: "fakeout", family: 4, says: "a fake drop: one hit, the band falls away for three beats, then it lands", words: &["fake drop", "fake out", "fakeout", "fake the drop", "false drop"] },
+    Touch { name: "halftime", family: 4, says: "the drums fall to half time for two bars in the drop", words: &["half time", "halftime", "half time switch"] },
+    Touch { name: "trade", family: 4, says: "bass and chords trade places in the drop: one talks while the other waits", words: &["trade bars", "trade places", "bass and chords trade", "trading bars"] },
+    Touch { name: "gate", family: 5, says: "the held chords are gated in 16ths", words: &["gate the chords", "trance gate", "gated chords", "gate the pads", "gated pads", "gate the pad"] },
+    Touch { name: "switch", family: 5, says: "the bass line flips its halves round every fourth bar of the drop", words: &["bass switch", "bass switch up", "switch up the bass", "switch up", "flip the bass", "flip the bassline"] },
+    Touch { name: "dive", family: 5, says: "the bass jumps up an octave and dives back at the turn of the phrase", words: &["bass dive", "dive bomb", "bass dives", "bass slides down"] },
+    Touch { name: "triplet", family: 5, says: "a triplet fill at the turn of the phrase", words: &["triplet fill", "triplet fills", "triplets"] },
 ];
+
+/// Only a drop or a chorus shows these.
+const PEAK_ONLY: &[&str] = &["octave", "third", "strip", "fakeout", "halftime", "trade", "switch"];
 
 /// The touches this take has.
 pub fn touches(spec: &Spec) -> Vec<&'static Touch> {
@@ -271,6 +283,11 @@ fn pool(style: Style, family: u8) -> &'static [&'static str] {
         (2, Ambient | WitchHouse) => &["echo"],
         (2, Lofi | HipHop) => &["echo", "answer"],
         (2, _) => &["echo", "octave", "third", "answer"],
+        (4 | 5, House | DarkTechno | Ebm | Industrial | Jungle | Trap) => {
+            // (trap and dubstep are in half time already)
+            if family == 4 && style == Trap { &["strip", "fakeout", "trade"] } else if family == 4 { &["strip", "fakeout", "halftime", "trade"] } else { &["gate", "switch", "dive", "triplet"] }
+        }
+        (4 | 5, _) => &[],
         (_, Ambient) => &["swell"],
         _ => &["reveal", "late", "swell"],
     }
@@ -288,6 +305,7 @@ pub fn roll(spec: &Spec, words: &str) -> Vec<String> {
     loop {
         let mut got: Vec<String> = (0..4).filter_map(|f| Some(pool(spec.style, f)).filter(|p| !p.is_empty() && r.chance(70)).map(|p| r.pick(p).to_string())).collect();
         if got.len() >= 2 {
+            got.extend((4..6).filter_map(|f| Some(pool(spec.style, f)).filter(|p| !p.is_empty() && r.chance(65)).map(|p| r.pick(p).to_string())));
             // what the words asked for takes its family's place
             got.retain(|g| !asked.iter().any(|a| TOUCHES.iter().any(|t| t.name == g && t.family == a.family)));
             got.extend(asked.iter().map(|a| a.name.to_string()));
@@ -417,6 +435,71 @@ pub fn play(spec: &Spec, kind: &str, parts: &mut [Part]) {
                 }
                 ("reveal", "drums") if ["verse", "breakdown", "bridge"].contains(&kind) => n.retain(|x| x.start >= beats / 2.0 || ![HAT, OPEN_HAT, RIDE].contains(&x.pitch)),
                 ("late", "bass") if kind == "verse" && beats >= 16.0 => hush(n, 0.0, 8.0, |_| true),
+                // (the tune and the sample may carry on over the hole)
+                ("fakeout", "drums" | "break" | "bass" | "chords") if peak && beats >= 16.0 => hush(n, 1.0, 4.0, |_| true),
+                ("strip", "chords" | "lead" | "sample") if peak && beats >= 32.0 => hush(n, 0.0, 8.0, |_| true),
+                ("halftime", "drums") if peak && beats >= 32.0 => {
+                    hush(n, 16.0, 24.0, |x| [KICK, SNARE, producer::CLAP].contains(&x));
+                    for t in [16.0, 20.0] {
+                        n.push(Note { pitch: KICK, start: t, dur: 0.25, vel: 112 });
+                        n.push(Note { pitch: KICK, start: t + 1.5, dur: 0.25, vel: 88 });
+                        n.push(Note { pitch: SNARE, start: t + 2.0, dur: 0.25, vel: 116 });
+                    }
+                }
+                ("trade", "bass") if peak => (0..).map(|i| i as f32 * 8.0 + 6.0).take_while(|t| *t < beats).for_each(|t| hush(n, t, t + 2.0, |_| true)),
+                ("trade", "chords") if peak => (0..).map(|i| i as f32 * 8.0).take_while(|t| *t < beats).for_each(|t| hush(n, t + 2.0, t + 6.0, |_| true)),
+                ("gate", "chords") if !ends => {
+                    // the verse gets it in its second half, so there's somewhere to go
+                    let from = if kind == "verse" { beats / 2.0 } else { 0.0 };
+                    let shape = r.pick(&["x.xx.xx.x.xx.x.x", "xx.xx.xx.xx.x.x.", "x.x.xx.xx.x.xxx."]).as_bytes();
+                    let mut held: Vec<Note> = n.iter().filter(|x| x.start >= from && x.dur >= 0.9).copied().collect();
+                    // stabs have nothing to gate: hold each half bar's chord for it instead
+                    if held.len() * 3 < n.iter().filter(|x| x.start >= from).count() {
+                        held.clear();
+                        let mut t = from;
+                        while t < beats {
+                            if let Some(first) = n.iter().map(|x| x.start).filter(|s| *s >= t - 0.02 && *s < t + 1.98).min_by(f32::total_cmp) {
+                                held.extend(n.iter().filter(|x| x.start - first < 0.12 && x.start >= first).map(|x| Note { start: t, dur: 2.0, ..*x }));
+                            }
+                            t += 2.0;
+                        }
+                        n.retain(|x| x.start < from);
+                    }
+                    n.retain(|x| x.start < from || x.dur < 0.9);
+                    for h in held {
+                        let (a, b) = ((h.start * 4.0).ceil() as usize, ((h.start + h.dur) * 4.0 + 0.4) as usize);
+                        n.extend((a..b).filter(|s| shape[s % 16] == b'x').map(|s| Note { start: s as f32 * 0.25, dur: 0.17, vel: (h.vel as f32 * if s % 4 == 0 { 1.08 } else { 0.86 }).min(127.0) as u8, ..h }));
+                    }
+                }
+                ("switch", "bass") if peak => {
+                    for x in n.iter_mut().filter(|x| (x.start / 4.0) as usize % 4 == 3) {
+                        let bar = (x.start / 4.0).floor() * 4.0;
+                        x.start = bar + (x.start - bar + 2.0) % 4.0;
+                        x.dur = x.dur.min(bar + 4.0 - x.start);
+                    }
+                    n.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    // a held note can't run into what now comes after it
+                    for i in 0..n.len().saturating_sub(1) {
+                        let gap = n[i + 1].start - n[i].start;
+                        if gap > 0.02 {
+                            n[i].dur = n[i].dur.min(gap + 0.06);
+                        }
+                    }
+                }
+                ("dive", "bass") if !ends => {
+                    for t in &turns {
+                        let Some(last) = n.iter().filter(|x| x.start < t - 0.9).max_by(|a, b| a.start.total_cmp(&b.start)).copied() else { continue };
+                        let low = if last.pitch >= 48 { last.pitch - 12 } else { last.pitch };
+                        hush(n, t - 1.0, *t, |_| true);
+                        n.extend([(12u8, 0.0, 0.3), (12, 0.25, 0.3), (0, 0.5, 0.48)].map(|(up, at, dur)| Note { pitch: low + up, start: t - 1.0 + at, dur, vel: 108 }));
+                    }
+                }
+                ("triplet", "drums") if !ends => {
+                    for t in &turns {
+                        hush(n, t - 1.0, *t, |x| x != KICK);
+                        n.extend((0..6).map(|i| Note { pitch: if i < 3 { SNARE } else { producer::TOM }, start: t - 1.0 + i as f32 / 6.0, dur: 0.12, vel: 74 + i * 8 }));
+                    }
+                }
                 ("swell", "chords") => n.iter_mut().for_each(|x| x.vel = (x.vel as f32 * (0.78 + 0.34 * (x.start % 16.0) / 16.0)).clamp(1.0, 127.0) as u8),
                 _ => {}
             }
@@ -429,7 +512,7 @@ pub fn play(spec: &Spec, kind: &str, parts: &mut [Part]) {
 
 // ---- words ---------------------------------------------------------------------------------
 
-const ALL: [&str; 5] = ["drums", "break", "bass", "chords", "lead"];
+const ALL: [&str; 6] = ["drums", "break", "bass", "chords", "lead", "sample"];
 
 /// What an engineer's word moves: (words, what was heard or asked, moves). A move is a part and
 /// its (low, mid, high, width) change.
@@ -539,13 +622,14 @@ fn clause(sess: &mut Session, t: &str) -> Vec<String> {
         did.push(match (on, off && x.name != "dropout" && x.name != "stop") {
             (Some(i), true) => {
                 r.touches.remove(i);
-                format!("without {}", x.says)
+                format!("taken out: {}", x.says)
             }
-            (None, true) => format!("it doesn't have {} already", x.says),
-            (Some(_), false) => format!("it already has {}", x.says),
+            (None, true) => format!("not in it: {}", x.says),
+            (Some(_), false) => format!("already in it: {}", x.says),
             (None, false) => {
                 r.touches.push(x.name.into());
-                x.says.to_string()
+                // a loop has no drop to play it in yet
+                if loop_only && PEAK_ONLY.contains(&x.name) { format!("{} (turn this into a song to hear it)", x.says) } else { x.says.to_string() }
             }
         });
     }
@@ -553,9 +637,9 @@ fn clause(sess: &mut Session, t: &str) -> Vec<String> {
         let style = sess.spec.style;
         let mut dice = Rand(seed ^ (r.touches.len() as u64 + 1).wrapping_mul(0x9e37_79b9));
         for _ in 0..2 {
-            let left: Vec<&'static str> = (0..4).flat_map(|f| pool(style, f).iter().copied()).filter(|n| !r.touches.iter().any(|x| x == n))
+            let left: Vec<&'static str> = (0..6).flat_map(|f| pool(style, f).iter().copied()).filter(|n| !r.touches.iter().any(|x| x == n))
                 // what only a song's sections would show is no use to a loop
-                .filter(|n| !(loop_only && ["octave", "third", "reveal", "late"].contains(n))).collect();
+                .filter(|n| !(loop_only && (PEAK_ONLY.contains(n) || ["reveal", "late"].contains(n)))).collect();
             if left.is_empty() {
                 break;
             }
