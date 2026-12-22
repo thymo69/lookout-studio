@@ -32,6 +32,7 @@ mod bands;
 mod automation;
 mod brief;
 mod lingo;
+mod theory;
 mod memory;
 mod model;
 mod overlay;

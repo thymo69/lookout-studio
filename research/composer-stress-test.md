@@ -92,6 +92,44 @@ sounds don't.
 | Said it couldn't | nothing | no slap bass in Lite (Electric Bass Raw); gated reverb isn't a kit (LD Core Kit, hard snare); only two melodic parts, so no room for a separate pad |
 | Time | 14.4 s (it only rebuilt one scene) | 121.1 s |
 
+## Second round: no two takes alike
+
+The rungs above came out structurally right but musically the same: one progression per style and
+mode, one melody rhythm, one beat, one form, always the same key. `src/theory.rs` now rolls all of
+that from fresh randomness on every take. The words still win.
+
+| Choice | Before | Now |
+|---|---|---|
+| Harmony | one 4-chord loop per style, major or minor | 7 modes with 6 to 14 progressions each: borrowed chords, secondary dominants, ii-V, chromatic mediants. Sections use different ones |
+| Chord speed | a chord a bar | a bar each, held two bars, two a bar, or speeding up |
+| Cadences | none in particular | chorus, drop, outro and solo come home; verse, pre-chorus, bridge and breakdown end open |
+| Melody | chord tones in two fixed rhythms | a motif, answered (repeat, sequence, inversion), highest near the section's end; sections raise, invert or stretch it |
+| Beat | one pattern per style | the style's own plus 3 or 4 more, with ghost notes, three-against-four hats and fills that build (ambient has no extra ones) |
+| Bass | one line per style | the style's line, pedal, walking, locked to the kick, or tresillo |
+| Form | one | 7 or 8 per kind of style, rolled lengths, openings and endings |
+| Key, tempo, sounds, chord and lead effects | fixed per style | rolled within the style |
+| History | none | the last 60 takes are remembered (`takes.jsonl`, next to the memory file); one too close to them is rolled again |
+
+Three takes of "make a house song" (offline):
+
+| Take | Key and tempo | Chords | Form |
+|---|---|---|---|
+| 1 | G# minor, 129 | i bVI bVII i, held two bars | rondo: drop 12, verse 8, drop 12, bridge 8, drop 12, outro 8 |
+| 2 | E harmonic minor, 122 | i iv V i | rondo: drop 12, verse 16, drop 12, bridge 12, drop 12, outro 8 |
+| 3 | C# minor, 124 | i bVI bIII bVII | intro 16, verse 12, prechorus 8, drop 12, bridge 8, solo 8, outro 8 |
+
+On L7 and L8 everything the brief spells out stays the same from take to take (form, length, key,
+tempo, instruments, and L7's chords). The motif, groove, bass and voicing change, and so do L8's
+chords.
+
+This round ran **offline**: Live wasn't open, so the ladder composed all eight rungs three times
+without sending them (`cargo test ladder_offline -- --ignored --nocapture`). Nothing here has been
+played in Live or listened to. Tests check that 20 takes of a prompt differ, that strong beats
+carry chord tones, that voices move smoothly and that sections end on their cadence.
+
+Still open: chords written in the words use the key's own chord qualities; automation curves vary
+only through the seed, as before; drum and bass effects stay the style's own.
+
 ## Still flattened (honest gaps)
 
 | Wish | What happens | Why / next step |

@@ -121,11 +121,11 @@ impl Style {
             Style::Synthwave => 108.0,
         }
     }
-    fn sevenths(self) -> bool {
+    pub fn sevenths(self) -> bool {
         matches!(self, Style::Lofi | Style::HipHop | Style::Ambient)
     }
     /// Bare root + fifth ("power chords"): no third to soften it.
-    fn fifths(self) -> bool {
+    pub fn fifths(self) -> bool {
         matches!(self, Style::Industrial | Style::DarkTechno)
     }
     /// Scale degrees (0 = tonic) of the progression, one chord per bar.
@@ -196,6 +196,10 @@ pub struct Spec {
     /// fade this clip out (velocities fall away over its length): an outro that "fades out"
     #[serde(default)]
     pub fade: bool,
+    /// this take's own music: mode, chords, motif, groove, bass, sounds (`theory`); None = the
+    /// style's fixed patterns (sessions from before, and sketches of what you played)
+    #[serde(default)]
+    pub roll: Option<crate::theory::Roll>,
 }
 
 /// One section of a song asked for in words: its kind ("intro", "verse", "prechorus", "chorus",
@@ -216,6 +220,13 @@ pub struct Section {
 impl Spec {
     pub fn key_name(&self) -> String {
         format!("{} {}", spell(NAMES[self.root as usize], self.flat_key()), if self.minor { "minor" } else { "major" })
+    }
+    /// The scale in use: the take's mode, or the style's own major or minor.
+    pub fn scale(&self) -> [u8; 7] {
+        match &self.roll {
+            Some(r) if r.mode.minor() == self.minor => r.mode.scale(),
+            _ => self.style.scale(self.minor),
+        }
     }
     /// Keys written with flats: F Bb Eb Ab Db Gb major, D G C F Bb Eb minor.
     pub fn flat_key(&self) -> bool {
@@ -302,22 +313,26 @@ pub fn parse_request(text: &str) -> Spec {
     parse_as(text, style, gn)
 }
 
-/// `parse_request` with the style decided (and the subgenre it came from, for tempo and mood).
-pub fn parse_as(text: &str, style: Style, gn: Option<&crate::lingo::Genre>) -> Spec {
+/// A key in the words: "in D minor", "key of F#".
+pub fn key_named(text: &str) -> Option<(u8, bool)> {
     let t = text.to_lowercase();
     let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
-    let (bpm, bars) = bpm_bars_in(&t);
-    // a key: "in D minor", "key of F#", or a lone note name followed by major/minor
-    let mut key = None;
     for (i, w) in words.iter().enumerate() {
         if (*w == "in" || *w == "of") && i + 1 < words.len() {
             let cand = format!("{} {}", words[i + 1], words.get(i + 2).copied().unwrap_or(""));
             if let Some(k) = parse_key(&cand).filter(|_| words[i + 1].len() <= 3 && words[i + 1].chars().next().map(|c| "abcdefg".contains(c)).unwrap_or(false)) {
-                key = Some(k);
-                break;
+                return Some(k);
             }
         }
     }
+    None
+}
+
+/// `parse_request` with the style decided (and the subgenre it came from, for tempo and mood).
+pub fn parse_as(text: &str, style: Style, gn: Option<&crate::lingo::Genre>) -> Spec {
+    let t = text.to_lowercase();
+    let (bpm, bars) = bpm_bars_in(&t);
+    let key = key_named(&t);
     // each style's usual home when no key is given
     let key_named = key.is_some();
     let (root, minor) = key.unwrap_or(match style {
@@ -349,6 +364,7 @@ pub fn parse_as(text: &str, style: Style, gn: Option<&crate::lingo::Genre>) -> S
         prog: None,
         form: Vec::new(),
         fade: false,
+        roll: None,
     }
 }
 
@@ -371,7 +387,7 @@ fn hum(rng: &mut Rng, v: u8, amt: f32) -> u8 {
 
 /// The chord on scale degree `d` as pitch classes above C (root first).
 fn chord_pcs(spec: &Spec, d: usize) -> Vec<u8> {
-    let scale = spec.style.scale(spec.minor);
+    let scale = spec.scale();
     if spec.style.fifths() {
         return vec![(spec.root + scale[d % 7]) % 12, (spec.root + scale[(d + 4) % 7]) % 12];
     }
@@ -497,6 +513,12 @@ pub fn sketch(spec: &Spec) -> Sketch {
         Style::HipHop => 0.06,
         _ => 0.0,
     };
+    let roll = spec.roll.as_ref();
+    let swing = roll.map(|r| r.swing).unwrap_or(swing);
+    let harmony = crate::theory::harmony(spec);
+    let groove = roll.and_then(|r| crate::theory::grooves(spec.style).get((r.groove as usize).wrapping_sub(1)));
+    // the bass octave: C2..G2, G#1..B1
+    let low = |pc: u8| if pc % 12 > 7 { 24 + pc % 12 } else { 36 + pc % 12 };
     let sw = |t: f32| if (t * 2.0).round() as i32 % 2 == 1 && (t * 2.0 - (t * 2.0).round()).abs() < 1e-3 { t + swing } else { t };
     let mut chords_part = Vec::new();
     let mut bass = Vec::new();
@@ -507,7 +529,10 @@ pub fn sketch(spec: &Spec) -> Sketch {
     let mut roots: Vec<u8> = Vec::new();
     for bar in 0..spec.bars {
         let t0 = bar as f32 * 4.0;
+        let own = harmony.as_ref().map(|h| &h[bar]);
+        let second = own.and_then(|o| o.second.clone());
         let (pcs, name) = match &spec.heard {
+            _ if own.is_some() => (own.unwrap().first.clone(), chord_name(&own.unwrap().first)),
             Some(h) if !h.is_empty() => {
                 let n = &h[(bar + spec.shift) % h.len()];
                 (chord_pcs_from_name(n).unwrap_or_else(|| chord_pcs(spec, 0)), n.clone())
@@ -519,11 +544,16 @@ pub fn sketch(spec: &Spec) -> Sketch {
             }
         };
         let loop_len = spec.heard.as_ref().map(|h| h.len().max(1)).unwrap_or(4);
-        if bar < loop_len {
+        if own.is_some() || bar < loop_len {
             names.push(name);
+            names.extend(second.as_ref().map(|s| chord_name(s)));
         }
         let v = voice(&pcs, &prev, spec.dark);
-        prev = v.clone();
+        let v2 = second.as_ref().map(|s| voice(s, &v, spec.dark));
+        prev = v2.clone().unwrap_or_else(|| v.clone());
+        let open = roll.is_some_and(|r| r.voicing == 1);
+        let played = if open { crate::theory::drop2(&v) } else { v.clone() };
+        let played2 = v2.as_ref().map(|x| if open { crate::theory::drop2(x) } else { x.clone() });
         let root_bass = 36 + (pcs[0] + 12 - 0) % 12; // C2..B2
         let root_bass = if root_bass > 43 { root_bass - 12 } else { root_bass };
         let fifth = root_bass + 7;
@@ -544,18 +574,30 @@ pub fn sketch(spec: &Spec) -> Sketch {
             Style::DarkTechno => &[(0.75, 0.2)],
             Style::HipHop => &[(0.0, 1.4), (1.5, 0.45), (2.5, 1.4)],
         };
-        for &(at, dur) in hits {
-            for (i, p) in v.iter().enumerate() {
+        let hits: Vec<(f32, f32)> = match roll {
+            Some(r) => crate::theory::comp(spec.style, r.comp, spec.style == Style::Ambient, second.is_some()),
+            None => hits.to_vec(),
+        };
+        for &(at, dur) in &hits {
+            for (i, p) in if at >= 2.0 { played2.as_ref().unwrap_or(&played) } else { &played }.iter().enumerate() {
                 // a lazy strum for the soft styles
                 let strum = if matches!(spec.style, Style::Lofi | Style::Ambient) { i as f32 * 0.025 } else { 0.0 };
                 let base: i32 = if spec.style == Style::Ambient { 62 } else { 78 };
                 let vel = hum(&mut rng, (base - 6 * spec.dark.clamp(-2, 2) as i32) as u8, 8.0);
-                chords_part.push(Note { pitch: *p, start: t0 + sw(at) + strum, dur: if spec.style == Style::Ambient { 4.0 } else { dur }, vel });
+                chords_part.push(Note { pitch: *p, start: t0 + sw(at) + strum, dur: if spec.style == Style::Ambient && second.is_none() { 4.0 } else { dur }, vel });
             }
         }
 
         // bass
+        let rolled = roll.and_then(|r| {
+            let next = match &harmony {
+                Some(h) => low(h[(bar + 1) % h.len()].first[0]),
+                None => root_bass,
+            };
+            crate::theory::bass_line(r.bass, low(spec.root), root_bass, second.as_ref().map(|s| low(s[0])), &pcs, next, groove.map(|g| g.kick).unwrap_or(&[]))
+        });
         let line: Vec<(u8, f32, f32)> = match spec.style {
+            _ if rolled.is_some() => rolled.unwrap(),
             Style::Lofi => vec![(root_bass, 0.0, 1.4), (root_bass, 1.75, 0.25), (fifth, 2.5, 1.0)],
             Style::House => (0..4).map(|b| (root_bass, b as f32 + 0.5, 0.4)).collect(),
             Style::HipHop => vec![(root_bass, 0.0, 0.7), (root_bass, 0.75, 0.25), (fifth, 2.5, 0.9), (root_bass + 12, 3.5, 0.4)],
@@ -580,13 +622,35 @@ pub fn sketch(spec: &Spec) -> Sketch {
             // synthwave: the octave-bouncing 8th pulse
             Style::Synthwave => (0..8).map(|e| (if e % 2 == 1 { root_bass + 12 } else { root_bass }, e as f32 * 0.5, 0.4)).collect(),
         };
+        // the style's own line follows a second chord too
+        let moved = second.as_ref().filter(|_| roll.is_some_and(|r| r.bass == 0)).map(|s| low(s[0]) as i32 - root_bass as i32).unwrap_or(0);
         for (p, at, dur) in line {
+            let (p, dur) = if moved != 0 && at < 2.0 { (p, dur.min(2.0 - at)) } else if moved != 0 { ((p as i32 + moved) as u8, dur) } else { (p, dur) };
             bass.push(Note { pitch: p, start: t0 + sw(at), dur, vel: hum(&mut rng, 96, 6.0) });
         }
 
         // drums
         let mut hit = |p: u8, at: f32, vel: u8, rng: &mut Rng| drums.push(Note { pitch: p, start: t0 + sw(at), dur: 0.2, vel: (vel as f32 + rng.wobble() * 7.0).clamp(1.0, 127.0) as u8 });
         match spec.style {
+            _ if groove.is_some() => {
+                let g = groove.unwrap();
+                // a fill that builds closes every fourth bar; the last one is twice as long
+                let fill = if bar + 1 == spec.bars { 2.0 } else if bar % 4 == 3 { 3.0 } else { 4.0 };
+                g.kick.iter().filter(|t| **t < fill).for_each(|t| hit(KICK, *t, 108, &mut rng));
+                g.snare.iter().filter(|t| **t < fill).for_each(|t| hit(SNARE, *t, 98, &mut rng));
+                g.ghost.iter().filter(|t| **t < fill).for_each(|t| hit(SNARE, *t, 34, &mut rng));
+                for t in g.hat {
+                    hit(HAT, *t, if t.fract() == 0.0 { 74 } else if t.fract() == 0.5 { 62 } else { 46 }, &mut rng);
+                }
+                g.open.iter().filter(|t| **t < fill).for_each(|t| hit(OPEN_HAT, *t, 72, &mut rng));
+                let steps = ((4.0 - fill) * 4.0) as usize;
+                for k in 0..steps {
+                    if k % 4 == 0 || rng.next() < 0.7 {
+                        let up = (k + 1) as f32 / steps as f32;
+                        hit(if up > 0.7 && k % 2 == 1 { TOM } else { SNARE }, fill + k as f32 * 0.25, (54.0 + 50.0 * up) as u8, &mut rng);
+                    }
+                }
+            }
             Style::Lofi => {
                 for at in [0.0, 2.5] {
                     hit(KICK, at, 100, &mut rng);
@@ -765,7 +829,12 @@ pub fn sketch(spec: &Spec) -> Sketch {
 
         // the hard styles get a riff instead of a melody: a short cell of scale steps (with the
         // flat second and the tritone-ish sixth), repeated, answered every other bar
-        if spec.lead && matches!(spec.style, Style::Industrial | Style::Ebm | Style::DarkTechno) {
+        if let Some(r) = roll.filter(|_| spec.lead) {
+            let now = crate::theory::BarChord { first: pcs.clone(), second: second.clone() };
+            for (pitch, at, dur) in crate::theory::melody(r, spec, bar, &now) {
+                lead.push(Note { pitch, start: t0 + sw(at), dur, vel: hum(&mut rng, if at.fract() == 0.0 { 94 } else { 82 }, 7.0) });
+            }
+        } else if spec.lead && matches!(spec.style, Style::Industrial | Style::Ebm | Style::DarkTechno) {
             let scale = spec.style.scale(spec.minor);
             let d = spec.dark.clamp(-2, 2) as i32;
             let top = (60 - 5 * d).clamp(48, 72) as u8;
@@ -806,10 +875,18 @@ pub fn sketch(spec: &Spec) -> Sketch {
     let has_drums = !drums.is_empty();
     if e <= -1 {
         drums.retain(|n| n.pitch != HAT || n.start.fract() < 0.02 || n.start.fract() > 0.98);
-        chords_part.retain(|n| n.start - (n.start / 4.0).floor() * 4.0 < 0.3);
-        for n in chords_part.iter_mut() {
-            n.dur = n.dur.max(3.6);
+        let two = |t: f32| harmony.as_ref().is_some_and(|h| h[((t / 4.0) as usize).min(h.len() - 1)].second.is_some());
+        // one hit a chord, held (the first hit may be off the beat in the stabbing styles)
+        let mut kept: Vec<Note> = Vec::new();
+        for n in chords_part.iter() {
+            let half = |t: f32| if two(t) { (t / 2.0) as usize } else { (t / 4.0) as usize * 2 };
+            if kept.iter().all(|k| half(k.start) != half(n.start) || (k.start - n.start).abs() < 0.15) && (roll.is_some() || n.start - (n.start / 4.0).floor() * 4.0 < 0.3) {
+                let mut n = n.clone();
+                n.dur = if two(n.start) { 1.8 } else { n.dur.max(3.6 - n.start % 4.0) };
+                kept.push(n);
+            }
         }
+        chords_part = kept;
     }
     if e <= -2 {
         drums.retain(|n| ![OPEN_HAT, RIM].contains(&n.pitch));
@@ -1610,6 +1687,7 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
             spec.minor = spec.minor || st.is_dark();
             spec.dark = if st.is_dark() { spec.dark.max(1) } else { spec.dark.min(0) };
             spec.breaks = st == Style::Jungle;
+            crate::theory::reroll(spec, &t);
             did.push(format!("style → {} ({:.0} BPM)", st.name(), spec.bpm));
         }
     }
@@ -1669,12 +1747,17 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
             did.push(format!("key {}", spec.key_name()));
         }
     }
+    // major to minor or back: chords that belong to the new mode
+    if spec.roll.as_ref().is_some_and(|r| r.mode.minor() != spec.minor) {
+        crate::theory::reroll(spec, &t);
+    }
     if let Some(bars) = words.windows(2).find_map(|w| if w[1].starts_with("bar") { w[0].parse::<usize>().ok() } else { None }) {
         spec.bars = bars.clamp(1, 32);
         did.push(format!("{} bars", spec.bars));
     }
     if ["another", "different", "new one", "try again", "again", "reroll", "shuffle"].iter().any(|w| has(w)) && !swapped {
         spec.seed = spec.seed.wrapping_add(101);
+        crate::theory::reroll(spec, &t);
         did.push("new take".into());
     }
 
@@ -1875,11 +1958,17 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
             }
         } else if instruments {
             let (cat, names) = sounds(s.style, p.name);
-            // a sound the producer picked for another style gets this style's sound; anything
-            // else on the track (the user's own choice) stays
-            let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, p.name).1.iter().any(|n| n.eq_ignore_ascii_case(dev)));
+            // the sound this take rolled first, the style's own if it won't load
+            let mine = s.roll.as_ref().and_then(|r| r.sounds.get(p.name)).and_then(|x| x.split_once(':')).map(|x| x.1);
+            let names: &[&str] = &mine.into_iter().chain(names.iter().copied()).collect::<Vec<_>>();
+            // a sound the producer picked for another style or take gets this one's sound;
+            // anything else on the track (the user's own choice) stays
+            let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, p.name).1.iter().chain(crate::theory::more_sounds(*st, p.name)).any(|n| n.eq_ignore_ascii_case(dev)));
             let inst: Vec<&String> = devs.iter().filter(|x| !is_our_fx(x)).collect();
-            let restyle = inst.len() == 1 && ours(inst[0]) && !names.iter().any(|n| n.eq_ignore_ascii_case(inst[0]));
+            let restyle = inst.len() == 1 && ours(inst[0]) && match mine {
+                Some(m) => !m.eq_ignore_ascii_case(inst[0]),
+                None => !names.iter().any(|n| n.eq_ignore_ascii_case(inst[0])),
+            };
             if devs.is_empty() {
                 match load_sound(&d, track, cat, names) {
                     Ok(_) => devs = devices(&d, track),
@@ -1931,7 +2020,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
         }
         // effects after the instrument
         if instruments && !devs.is_empty() {
-            let want: &[&str] = if sess.nofx.contains(p.name) || sess.nofx.contains("*") { &[] } else { fx(s.style, p.name) };
+            let want: &[&str] = if sess.nofx.contains(p.name) || sess.nofx.contains("*") { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, p.name)).unwrap_or(fx(s.style, p.name)) };
             if set_fx(&d, track, want).is_ok() {
                 devs = devices(&d, track);
             }
@@ -2051,7 +2140,7 @@ pub fn transition(prev: &Spec, prev_kind: &str, next_kind: &str) -> (usize, Vec<
             t += step;
         }
         // the lead climbs the scale through the second bar
-        let scale = prev.style.scale(prev.minor);
+        let scale = prev.scale();
         let mut k = 0;
         let mut t = 4.0;
         while t < end - 1e-3 {
@@ -2123,7 +2212,10 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
     // minor, IV V I I in major), the breakdown wanders (iv VI iv V / vi IV vi V), the outro comes
     // home on the last bar. A sketch built from what you played keeps your chords.
     let verse = spec.prog.unwrap_or_else(|| spec.style.progression(spec.minor));
-    if spec.heard.is_none() {
+    // a rolled take has its own chords for every section, from the same mode
+    s.roll = spec.roll.as_ref().map(|r| crate::theory::section(r, spec.seed, kind));
+    let rolled = spec.prog.is_none() && spec.roll.as_ref().is_some_and(|r| !r.prog.is_empty() && r.mode.minor() == spec.minor);
+    if spec.heard.is_none() && !rolled {
         s.prog = Some(match kind {
             "chorus" | "drop" => {
                 let lift = if spec.minor { [5, 6, 0, 0] } else { [3, 4, 0, 0] };
@@ -2737,6 +2829,7 @@ pub fn spec_from_heard(chords: &[String], bpm: f32, key: Option<&str>, style: Op
         prog: None,
         form: Vec::new(),
         fade: false,
+        roll: None,
     }
 }
 
@@ -2779,7 +2872,7 @@ mod tests {
     #[test]
     fn every_part_stays_in_key_and_in_range() {
         for style in Style::ALL {
-            let spec = Spec { root: 2, minor: true, bpm: 90.0, style, bars: 8, seed: 3, lead: true, energy: 0, dark: 0, shift: 0, heard: None, breaks: false, crash: false, prog: None, form: Vec::new(), fade: false };
+            let spec = Spec { roll: None, root: 2, minor: true, bpm: 90.0, style, bars: 8, seed: 3, lead: true, energy: 0, dark: 0, shift: 0, heard: None, breaks: false, crash: false, prog: None, form: Vec::new(), fade: false };
             let sk = sketch(&spec);
             for p in &sk.parts {
                 for n in &p.notes {

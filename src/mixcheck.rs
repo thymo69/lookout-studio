@@ -272,7 +272,7 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
         let guess = h.bpm.map(|(b, _)| format!(", free guess {b:.0}")).unwrap_or_default();
         let tempo = if fit >= 0.7 { format!("pulses at {:.0} BPM ✓ ({:.0}% fit{guess})", sess.spec.bpm, fit * 100.0) } else { format!("weak pulse at {:.0} BPM ({:.0}% fit{guess}) — check timing by ear", sess.spec.bpm, fit * 100.0) };
         // key: how much of what's pitched is in the sketch's scale
-        let scale: Vec<usize> = sess.spec.style.scale(sess.spec.minor).iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
+        let scale: Vec<usize> = sess.spec.scale().iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
         let ink = in_key(&h.chroma, &scale);
         let heard = h.key.clone().map(|k| format!(", sounds like {k}")).unwrap_or_default();
         let csum: f32 = h.chroma.iter().sum::<f32>().max(1e-9);
@@ -395,7 +395,7 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
             let _ = solo(i, false);
         }
     }
-    let scale: Vec<usize> = sess.spec.style.scale(sess.spec.minor).iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
+    let scale: Vec<usize> = sess.spec.scale().iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
     let secs = (sess.spec.bars as f32 * 4.0 * 60.0 / sess.spec.bpm).clamp(4.0, 6.0);
     let mut heard = Vec::new();
     let mut result = Ok(());

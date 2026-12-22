@@ -258,26 +258,8 @@ pub fn lean(spec: &mut crate::producer::Spec, sounds: &mut std::collections::BTr
 }
 
 pub fn lean_with(mems: &[Memory], at: f64, spec: &mut crate::producer::Spec, sounds: &mut std::collections::BTreeMap<String, String>, words: &str) -> Vec<String> {
-    use crate::producer::Style;
     let mut said = Vec::new();
-    if !crate::lingo::names_a_style(words, crate::producer::bpm_bars_in(words).0) {
-        let mut count: HashMap<String, f32> = HashMap::new();
-        for m in mems.iter().filter(|m| m.kind == "episode") {
-            if let Some(s) = m.key.as_deref().and_then(|k| k.strip_prefix("made:")) {
-                *count.entry(s.to_string()).or_default() += weight(m, at);
-            }
-        }
-        if let Some((fav, n)) = count.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
-            if n >= 2.5 {
-                if let Some(st) = Style::parse(&fav) {
-                    if st != spec.style {
-                        spec.style = st;
-                        said.push(format!("{} (what you make most)", st.name().to_lowercase()));
-                    }
-                }
-            }
-        }
-    }
+    // no habit of style: a request that names none gets a different one each time
     let style = spec.style.name().to_lowercase();
     let w = words.to_lowercase();
     for (key, v, strength) in lessons(mems, at) {
@@ -405,13 +387,14 @@ mod tests {
     }
 
     #[test]
-    fn the_style_you_make_most_is_the_default() {
+    fn the_style_you_make_most_is_not_forced() {
         let now = 1000.0 * 86_400.0;
         let e = |k: &str| m(0, now - 100.0, "episode", "made", 3, Some(k), serde_json::Value::Null);
         let mems = vec![e("made:darkwave"), e("made:darkwave"), e("made:darkwave"), e("made:lofi")];
         let mut spec = crate::producer::parse_request("make a song");
+        let rolled = spec.style;
         let said = lean_with(&mems, now, &mut spec, &mut Default::default(), "make a song");
-        assert_eq!(spec.style, crate::producer::Style::Darkwave, "{said:?}");
+        assert_eq!(spec.style, rolled, "{said:?}");
         // a style named in the words always wins
         let mut named = crate::producer::parse_request("make a house song");
         lean_with(&mems, now, &mut named, &mut Default::default(), "make a house song");

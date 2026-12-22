@@ -578,6 +578,8 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
         only,
     };
     let explicit = distinct.len() >= 3;
+    let bent = !mentions.is_empty() || target_secs(&t).is_some() || has("key change") || has("modulat") || has("fade");
+    let fits = bent && !spec.form.is_empty() && distinct.iter().all(|k| spec.form.iter().any(|s| s.kind == *k));
     if explicit {
         // the form as written: each mention a section, repeats next to each other merged
         for (kind, _, only, size) in &mentions {
@@ -590,7 +592,22 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
             }
             form.push(sec(kind, only.clone(), *size));
         }
-    } else if !mentions.is_empty() || target_secs(&t).is_some() || has("key change") || has("modulat") || has("fade") {
+    } else if fits {
+        // this take's own form, bent to the sections, length, key change or fade asked for
+        form = spec.form.clone();
+        for (kind, _, only, size) in &mentions {
+            for s in form.iter_mut().filter(|s| s.kind == *kind) {
+                if !only.is_empty() {
+                    s.only = only.clone();
+                }
+                s.bars = match size {
+                    1 => (s.bars * 2).clamp(base_bars(kind) * 2, 32),
+                    -1 => (s.bars / 2).max(4),
+                    _ => s.bars,
+                };
+            }
+        }
+    } else if bent {
         // the usual form, with the sections named fitted in
         let usual: Vec<&str> = producer::song_form(spec).iter().map(|x| x.0).collect();
         let named = |k: &str| mentions.iter().find(|m| m.0 == k);
@@ -665,7 +682,7 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
         let secs = total as f32 * 240.0 / spec.bpm;
         b.heard.push(format!(
             "form {}: {}, {total} bars ≈ {}:{:02}{said_len}",
-            if explicit { "as written" } else { "the usual, with your changes" },
+            if explicit { "as written" } else { if fits { "this take's own, with your changes" } else { "the usual, with your changes" } },
             form.iter().map(|s| format!("{} {}{}", s.kind, s.bars, if s.only.is_empty() { String::new() } else { format!(" ({} only)", s.only.join("+")) })).collect::<Vec<_>>().join(" · "),
             secs as u32 / 60,
             secs as u32 % 60

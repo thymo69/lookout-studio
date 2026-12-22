@@ -5,6 +5,7 @@
 use crate::memory;
 use crate::producer::{self, Session, Style};
 use crate::recreate::{self, Source};
+use crate::theory;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
@@ -203,31 +204,66 @@ fn learned_note(leaned: &[String]) -> String {
     }
 }
 
+/// One take of a request, ready to build.
+struct Take {
+    spec: producer::Spec,
+    sounds: std::collections::BTreeMap<String, String>,
+    brief: crate::brief::Brief,
+    leaned: Vec<String>,
+    sky: String,
+    print: theory::Fingerprint,
+}
+
+/// Compose a take: what the words say, then fresh randomness (and the sky) for everything they
+/// leave open, rolled again while it's too much like a recent take.
+fn compose(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fingerprint]) -> Take {
+    let low = req.to_lowercase();
+    let bpm = producer::bpm_bars_in(req).0;
+    let styled = crate::lingo::names_a_style(req, bpm);
+    let given = theory::Given {
+        bpm: bpm.is_some(),
+        key: producer::key_named(req).is_some(),
+        mode: producer::key_named(req).is_some() || low.contains("major") || low.contains("minor") || theory::mode_in(&low).is_some() || crate::lingo::genre(&low).is_some_and(|g| g.minor.is_some()),
+    };
+    let (mut take, print) = theory::unlike(recent, || {
+        let mut r = theory::Rand(theory::fresh());
+        // nothing in the words names a style: any of them
+        let mut spec = if styled { producer::parse_request(req) } else { producer::parse_as(req, crate::lingo::pick(r.next()), None) };
+        spec.seed ^= r.next();
+        let form = theory::roll_frame(&mut spec, given, song, &mut r);
+        let kinds = |s: &producer::Spec| s.form.iter().map(|x| x.kind.clone()).collect::<Vec<_>>();
+        let rolled = kinds(&spec);
+        let brief = crate::brief::read(req, &mut spec);
+        // a form written in the words isn't the one rolled: don't call it that
+        let form = if kinds(&spec) == rolled { form } else { String::new() };
+        if !song {
+            spec.form.clear(); // a beat is one loop: the form only matters for a song
+        }
+        let sky = producer::sky_spin(&mut spec, sky_now);
+        let mut sounds = Default::default();
+        let leaned = memory::lean(&mut spec, &mut sounds, req);
+        // the words win over habits
+        sounds.extend(brief.sounds.clone());
+        theory::roll_music(&mut spec, req, form, &mut r);
+        let print = theory::fingerprint(&spec);
+        (Take { spec, sounds, brief, leaned, sky, print: print.clone() }, print)
+    });
+    take.print = print;
+    take
+}
+
 pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     let no_sketch = || "no sketch yet: ask for a beat first (\"make a beat\")".to_string();
     let r = match i {
         Intent::Sketch(req) => {
-            let sky_now = crate::sky::now();
-            let spec = producer::parse_request(&req);
-            // nothing in the words names a style: the sky picks one (there's no default style)
-            let mut spec = if crate::lingo::names_a_style(&req, producer::bpm_bars_in(&req).0) {
-                spec
-            } else {
-                let mut probe = spec.clone();
-                producer::sky_spin(&mut probe, &sky_now);
-                producer::parse_as(&req, crate::lingo::pick(probe.seed), None)
-            };
-            let brief = crate::brief::read(&req, &mut spec);
-            spec.form.clear(); // a beat is one loop: the form only matters for a song
-            let sky = producer::sky_spin(&mut spec, &sky_now);
-            let mut sounds = Default::default();
-            let leaned = memory::lean(&mut spec, &mut sounds, &req);
-            sounds.extend(brief.sounds.clone());
+            let Take { spec, sounds, brief, leaned, sky, print } = compose(&req, false, &crate::sky::now(), &theory::recent());
             say(format!("sketching: {} ({sky}){}", if req.is_empty() { "something new" } else { &req }, learned_note(&leaned)));
-            let r = brief.report();
-            if !r.is_empty() {
-                say(r);
+            for line in [brief.report(), theory::describe(&spec)] {
+                if !line.is_empty() {
+                    say(line);
+                }
             }
+            theory::remember(&print);
             let mut sess = Session::new(spec, 0);
             sess.sounds = sounds;
             memory::note_made("beat", &sess.spec, &req);
@@ -260,27 +296,14 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             })
         }
         Intent::Song(req) => {
-            let sky_now = crate::sky::now();
-            let spec = producer::parse_request(&req);
-            // nothing in the words names a style: the sky picks one (there's no default style)
-            let mut spec = if crate::lingo::names_a_style(&req, producer::bpm_bars_in(&req).0) {
-                spec
-            } else {
-                let mut probe = spec.clone();
-                producer::sky_spin(&mut probe, &sky_now);
-                producer::parse_as(&req, crate::lingo::pick(probe.seed), None)
-            };
-            let brief = crate::brief::read(&req, &mut spec);
-            let sky = producer::sky_spin(&mut spec, &sky_now);
-            let mut sounds = Default::default();
-            let leaned = memory::lean(&mut spec, &mut sounds, &req);
-            // the words win over habits
-            sounds.extend(brief.sounds.clone());
+            let Take { spec, sounds, brief, leaned, sky, print } = compose(&req, true, &crate::sky::now(), &theory::recent());
             say(format!("writing a song: {} ({sky}){}", if req.is_empty() { "something new" } else { &req }, learned_note(&leaned)));
-            let r = brief.report();
-            if !r.is_empty() {
-                say(r);
+            for line in [brief.report(), theory::describe(&spec)] {
+                if !line.is_empty() {
+                    say(line);
+                }
             }
+            theory::remember(&print);
             let mut sess = Session::new(spec, 0);
             sess.sounds = sounds;
             memory::note_made("song", &sess.spec, &req);
@@ -441,5 +464,82 @@ mod tests {
         assert_eq!(r("/midi off"), Intent::Midi(Some(false)));
         assert_eq!(r("/watch"), Intent::Watch(None));
         assert_eq!(r("/nonsense"), Intent::Help);
+    }
+
+    fn twenty(req: &str, song: bool) -> Vec<super::Take> {
+        let mut recent = Vec::new();
+        (0..20)
+            .map(|_| {
+                let t = super::compose(req, song, &crate::sky::now(), &recent);
+                recent.push(t.print.clone());
+                t
+            })
+            .collect()
+    }
+
+    #[test]
+    fn twenty_takes_of_a_short_prompt_are_all_different() {
+        for (req, song) in [("make a beat", false), ("a lofi song", true), ("house in D minor at 124 bpm", true)] {
+            let takes = twenty(req, song);
+            for (i, a) in takes.iter().enumerate() {
+                for b in &takes[..i] {
+                    // different in the chords, tune, form or groove, and in the notes
+                    let k = theory::alike(&a.print, &b.print);
+                    assert!(k <= 4, "{req}: {k} alike: {:?} / {:?}", a.print, b.print);
+                    let notes = |t: &super::Take| producer::sketch(&t.spec).parts.iter().flat_map(|p| p.notes.iter().map(|n| (n.pitch, (n.start * 100.0) as i32)).collect::<Vec<_>>()).collect::<Vec<_>>();
+                    assert_ne!(notes(a), notes(b), "{req}");
+                }
+            }
+            let kinds = |f: &dyn Fn(&super::Take) -> String| takes.iter().map(f).collect::<std::collections::BTreeSet<_>>().len();
+            assert!(kinds(&|t| t.print.prog.clone()) >= 6, "{req}: progressions");
+            assert!(kinds(&|t| t.print.motif.clone()) >= 15, "{req}: motifs");
+            assert!(kinds(&|t| t.print.groove.to_string()) >= 2, "{req}: grooves");
+            assert!(!song || kinds(&|t| t.print.form.clone()) >= 12, "{req}: forms");
+        }
+    }
+
+    #[test]
+    fn the_words_still_win_over_the_roll() {
+        for t in twenty("a lofi song in D minor at 82 bpm, dorian", true) {
+            assert_eq!((t.spec.style, t.spec.root, t.spec.minor, t.spec.bpm), (Style::Lofi, 2, true, 82.0));
+            assert_eq!(t.spec.roll.as_ref().unwrap().mode, theory::Mode::Dorian);
+        }
+        for t in twenty("write a pop song in C major: ii V I vi, intro, verse, chorus, bridge, chorus, outro", true) {
+            assert!(t.spec.roll.as_ref().unwrap().prog.is_empty() && t.spec.prog.is_some());
+            assert_eq!(t.spec.form.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["intro", "verse", "chorus", "bridge", "chorus", "outro"]);
+        }
+        for t in twenty("a 3-minute lofi song", true) {
+            let secs = t.spec.form.iter().map(|s| s.bars).sum::<usize>() as f32 * 240.0 / t.spec.bpm;
+            assert!((165.0..=195.0).contains(&secs), "{secs}");
+        }
+    }
+
+    /// The ladder without Live: `cargo test ladder_offline -- --ignored --nocapture` prints three
+    /// takes of every rung.
+    #[test]
+    #[ignore]
+    fn ladder_offline() {
+        let ladder = [
+            ("L1 one word", "beat", false),
+            ("L2 one word", "song", true),
+            ("L3 bare", "make a song", true),
+            ("L4 style", "make a house song", true),
+            ("L5 specifics", "make a dark techno song in F minor at 128 bpm", true),
+            ("L6 sentence", "write a dreamy pop song in E major at 100 bpm with a catchy lead melody and a long intro", true),
+            ("L7 detailed", "Write a melancholic jazzy lofi song in Bb minor at 76 bpm, about 3 minutes, with rhodes, upright bass and brushed drums. Structure: intro, verse, chorus, verse, chorus, bridge, chorus, outro. Use a ii-V-i progression, add vinyl crackle, and end on a soft piano outro.", true),
+            ("L8 grand", "Compose a grand exhibition piece for a gallery opening that should leave the audience delighted: a cinematic, uplifting synthwave anthem in D major at 108 bpm, about four minutes long. Open with a slow atmospheric intro of warm pads only, then a verse with a pulsing bass and soft drums, a pre-chorus that builds tension, a soaring chorus with a big lead melody, a quiet breakdown with just piano and strings, a key change up for the final chorus, and an outro that fades out. Instruments: lush strings, a grand piano, a funky slap bassline and big gated drums. The mood is hopeful and nostalgic, ending triumphant.", true),
+        ];
+        let mut recent = Vec::new();
+        for (label, req, song) in ladder {
+            println!("## {label}");
+            for _ in 0..3 {
+                let t = super::compose(req, song, &crate::sky::now(), &recent);
+                recent.push(t.print.clone());
+                let sounds = &t.spec.roll.as_ref().unwrap().sounds;
+                let on = |p: &str| t.sounds.get(p).or(sounds.get(p)).and_then(|x| x.split(':').nth(1)).unwrap_or("").to_string();
+                println!("{} | {} | {}\n  {}", t.spec.style.name(), theory::describe(&t.spec), ["drums", "bass", "chords", "lead"].map(on).join(", "), t.brief.report());
+                println!("  chords: {}", producer::sketch(&t.spec).chords.join(" "));
+            }
+        }
     }
 }
