@@ -159,7 +159,7 @@ impl Style {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Spec {
     pub root: u8,
     pub minor: bool,
@@ -205,7 +205,7 @@ pub struct Spec {
 /// One section of a song asked for in words: its kind ("intro", "verse", "prechorus", "chorus",
 /// "drop", "breakdown", "bridge", "solo", "outro"), length in bars, semitones up (a key change),
 /// whether it fades out, and the only parts that play in it (empty = the kind's usual parts).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Section {
     pub kind: String,
     pub bars: usize,
@@ -215,6 +215,15 @@ pub struct Section {
     pub fade: bool,
     #[serde(default)]
     pub only: Vec<String>,
+    /// -3 (barely there) ..= 3 (everything): how hard this section goes, on top of its kind
+    #[serde(default)]
+    pub push: i8,
+    /// darker (+) or brighter (-) than the song
+    #[serde(default)]
+    pub dark: i8,
+    /// how many times it has been rewritten: its own chords and turn of the tune (0 = as rolled)
+    #[serde(default)]
+    pub turn: u8,
 }
 
 impl Spec {
@@ -1317,6 +1326,9 @@ pub struct Session {
     pub ending: Option<(String, String)>,
     #[serde(skip)]
     pub rest: Vec<&'static str>,
+    /// while building a song section: how hard it goes (`Section::push`)
+    #[serde(skip)]
+    pub push: i8,
     /// the song is on the Arrangement timeline too (songs from before this was kept: it is)
     #[serde(default = "yes")]
     pub timeline: bool,
@@ -1443,9 +1455,9 @@ fn sidechain_on(d: &Daw, track: usize, devs: &[String], style: Style, part: &str
 
 impl Session {
     pub fn new(spec: Spec, slot: usize) -> Session {
-        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new(), timeline: true, dressed: Default::default(), only: None}
+        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new(), push: 0, timeline: true, dressed: Default::default(), only: None}
     }
-    fn path() -> std::path::PathBuf {
+    pub(crate) fn path() -> std::path::PathBuf {
         // tests never touch the real session
         if cfg!(test) {
             return std::env::temp_dir().join(format!("lookout-test-{}", std::process::id())).join("producer.json");
@@ -1669,17 +1681,24 @@ fn sound_for(phrase: &str) -> (Option<&'static str>, &'static str, String) {
 /// Returns what changed (empty = nothing understood). Each clause ("louder drums, more reverb on
 /// the lead") is its own change, so a move only goes to the part named in its clause.
 pub fn revise(sess: &mut Session, request: &str) -> Vec<String> {
+    // places in the song, complaints and shapes ("the middle drags", "too busy", "a slow burn")
+    let mut did = crate::shape::direct(sess, request, true);
+    if !did.is_empty() {
+        return did;
+    }
     let lower = request.to_lowercase();
-    let mut did = Vec::new();
     for clause in lower.split([',', ';']).flat_map(|c| c.split(" and ")).flat_map(|c| c.split(" then ")) {
         if !clause.trim().is_empty() {
             did.extend(revise_one(sess, clause));
         }
     }
+    if did.is_empty() {
+        did = crate::shape::direct(sess, request, false);
+    }
     did
 }
 
-fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
+pub(crate) fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
     let t = format!(" {} ", request.to_lowercase().replace([',', '.', '!', '?'], " "));
     let has = |w: &str| t.contains(w);
     let mut did = Vec::new();
@@ -1687,8 +1706,8 @@ fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
 
     // a new section goes into the next empty scene
     for (word, name) in [("chorus", "chorus"), ("verse", "verse"), ("bridge", "bridge"), ("intro", "intro"), ("outro", "outro"), ("drop", "drop"), ("breakdown", "breakdown"), ("variation", "variation")] {
-        // "make the chorus darker" is about the one there is
-        let there = t.split_once(&format!(" the {word} ")).is_some_and(|x| !x.1.trim().is_empty()) && !has(" add ") && !has(" new ");
+        // "make the chorus darker" and "groovier in the verse" are about the one there is
+        let there = t.split_once(&format!(" the {word} ")).is_some_and(|x| !x.1.trim().is_empty() || x.0.split_whitespace().any(|w| !["make", "write", "give", "me", "now", "do", "can", "could", "you", "please", "ok"].contains(&w))) && !has(" add ") && !has(" new ");
         if has(word) && !there && (has("make") || has("add") || has("write") || has("new") || has("give") || has("now")) {
             let slot = sess.sections.iter().map(|x| x.0).max().unwrap_or(sess.slot) + 1;
             sess.slot = slot;
@@ -2100,6 +2119,13 @@ fn finished(sess: &Session) -> Sketch {
             }
         }
     }
+    // a section told to go harder or softer is played that way too
+    if sess.push != 0 {
+        let k = 1.0 + 0.09 * sess.push as f32;
+        for n in sk.parts.iter_mut().flat_map(|p| p.notes.iter_mut()) {
+            n.vel = (n.vel as f32 * k).round().clamp(1.0, 127.0) as u8;
+        }
+    }
     for p in sk.parts.iter_mut().filter(|p| ["bass", "chords", "lead"].contains(&p.name)) {
         if let Some(sound) = spec.roll.as_ref().and_then(|r| r.sounds.get(p.name)).and_then(|s| s.split_once(':')) {
             crate::palette::suit(sound.1, sk.spec.bpm, &mut p.notes);
@@ -2155,7 +2181,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     }
     // a part left out here (e.g. no lead in the intro) gets an empty slot, so the scene doesn't
     // keep playing an old clip
-    let mut gone: Vec<(usize, usize)> = rest.iter().map(|p| p.name).chain((!s.lead).then_some("lead")).filter_map(|p| on(&names, p)).map(|t| (t, slot)).collect();
+    let mut gone: Vec<(usize, usize)> = rest.iter().map(|p| p.name).chain((!s.lead).then_some("lead")).chain(["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| sess.only.is_none() && !sk.parts.iter().any(|x| x.name == *p))).filter_map(|p| on(&names, p)).map(|t| (t, slot)).collect();
     gone.sort();
     gone.dedup();
     let now = d.run(b);
@@ -2360,7 +2386,7 @@ pub fn song_plan(spec: &Spec) -> Vec<Section> {
     if !spec.form.is_empty() {
         return spec.form.clone();
     }
-    song_form(spec).into_iter().map(|(kind, blocks)| Section { kind: kind.to_string(), bars: blocks * spec.bars, lift: 0, fade: false, only: Vec::new() }).collect()
+    song_form(spec).into_iter().map(|(kind, blocks)| Section { kind: kind.to_string(), bars: blocks * spec.bars, ..Default::default() }).collect()
 }
 
 /// A section kind as the fixed word the composer knows (unknown words play as a verse).
@@ -2556,10 +2582,35 @@ pub fn pick_run(free: &[usize], need: usize) -> Vec<usize> {
 fn section_session(sess: &Session, plan: &[Section], i: usize, slot: usize) -> Session {
     let sec = &plan[i];
     let kind = kind_word(&sec.kind);
-    let (mut spec, usual) = section_spec(&sess.spec, kind);
+    let mut own = sess.spec.clone();
+    if sec.turn > 0 {
+        own.seed = own.seed.wrapping_add(977 * sec.turn as u64);
+    }
+    let (mut spec, usual) = section_spec(&own, kind);
+    if let (true, Some(r)) = (sec.turn > 0, spec.roll.as_mut()) {
+        // rewritten: chords from elsewhere in the mode, the tune turned another way
+        let other = crate::theory::section(sess.spec.roll.as_ref().unwrap_or(r), own.seed, "turn");
+        if !r.prog.is_empty() {
+            r.prog = other.prog;
+            r.pace = other.pace;
+        }
+        r.treat = (r.treat + sec.turn) % 4;
+        r.answer = (r.answer + sec.turn) % 4;
+    }
+    spec.energy = (spec.energy + sec.push).clamp(-2, 2);
+    spec.dark = (spec.dark + sec.dark).clamp(-2, 2);
     // the parts asked for by name ("an intro of pads only") and nothing else
     let out: Vec<&'static str> = if sec.only.is_empty() {
-        usual.to_vec()
+        match sec.push {
+            // everyone in for the biggest moments; the thinnest lose the break, then the drums
+            2.. => {
+                spec.lead = true;
+                Vec::new()
+            }
+            -2 => usual.iter().copied().chain(["break", "lead"]).collect(),
+            ..=-3 => usual.iter().copied().chain(["break", "lead", "drums"]).collect(),
+            _ => usual.to_vec(),
+        }
     } else {
         if sec.only.iter().any(|o| o == "lead") {
             spec.lead = true;
@@ -2579,6 +2630,7 @@ fn section_session(sess: &Session, plan: &[Section], i: usize, slot: usize) -> S
     tmp.sections.retain(|x| x.0 != slot);
     tmp.sections.push((slot, kind.to_string()));
     tmp.ending = plan.get(i + 1).map(|n| (kind.to_string(), kind_word(&n.kind).to_string()));
+    tmp.push = sec.push;
     tmp.rest = if out.is_empty() { vec!["-"] } else { out.clone() };
     tmp
 }
@@ -2653,7 +2705,7 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
             _ => plan.iter().rposition(|s| s.kind == "outro").unwrap_or(plan.len()),
         };
         let lift = plan.get(at.saturating_sub(1)).map(|s| s.lift).unwrap_or(0);
-        plan.insert(at, Section { kind: kind.into(), bars, lift, fade: false, only: Vec::new() });
+        plan.insert(at, Section { kind: kind.into(), bars, lift, ..Default::default() });
         *sess = before.clone();
         sess.spec.form = plan;
         return session_song(sess, play, before.timeline);

@@ -7,6 +7,12 @@ use std::time::{Duration, Instant};
 pub const SEND_PORT: u16 = 11000;
 pub const REPLY_PORT: u16 = 11001;
 
+/// The two ports: LOOKOUT_OSC_PORT moves both (it, and the one after), so the stand-in for Live
+/// (bench/fake-live.py) can run while Live is open.
+fn ports() -> (u16, u16) {
+    std::env::var("LOOKOUT_OSC_PORT").ok().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p < u16::MAX).map(|p| (p, p + 1)).unwrap_or((SEND_PORT, REPLY_PORT))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
     Int(i32),
@@ -171,13 +177,14 @@ pub struct Daw {
 impl Daw {
     pub fn connect() -> anyhow::Result<Daw> {
         let out = UdpSocket::bind("127.0.0.1:0")?;
-        out.connect(("127.0.0.1", SEND_PORT))?;
+        let (send, reply) = ports();
+        out.connect(("127.0.0.1", send))?;
         // only one program can hear the replies; if another has the port we can still send
         // (a moment's wait if someone else is using it for a quick question, such as the song
         // conductor checking the time)
         let mut replies = None;
         for i in 0..25 {
-            match UdpSocket::bind(("127.0.0.1", REPLY_PORT)) {
+            match UdpSocket::bind(("127.0.0.1", reply)) {
                 Ok(s) => {
                     replies = Some(s);
                     break;

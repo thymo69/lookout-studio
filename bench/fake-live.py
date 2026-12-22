@@ -3,7 +3,7 @@ tracks, scenes, clips, devices and the Arrangement in memory and counts the mess
 
     python bench/fake-live.py path/to/lookout-studio.exe
 
-Live must be closed (it uses the same ports). It makes a song, then asks for changes, and checks
+Live can stay open: this uses ports of its own. It makes a song, then asks for changes, and checks
 that every section and the timeline followed. It runs in a throwaway profile.
 
 The playhead moves (eight times as fast after the first seconds) and the meters answer. SILENT=chords
@@ -13,6 +13,7 @@ request "wait 20" lets it listen along, then prints what it did about it.
 import json, os, socket, struct, subprocess, sys, tempfile, threading, time
 
 # As AbletonOSC does, everything that has arrived is answered at once, every TICK seconds (0.1 in Live)
+PORT = int(os.environ.setdefault("LOOKOUT_OSC_PORT", "11010"))  # not Live's own, so Live can be open
 TICK = float(os.environ.get("TICK", "0.02"))
 
 def dec(b):
@@ -42,7 +43,7 @@ class Live(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.s.bind(("127.0.0.1", 11000))
+        self.s.bind(("127.0.0.1", PORT))
         self.tracks, self.scenes, self.clips, self.arr = [], [""], {}, {}
         self.n = self.asked = 0
         self.fired, self.unknown, self.errors = [], set(), []
@@ -83,7 +84,7 @@ class Live(threading.Thread):
                 addr, r = "/live/error", [repr(e)]
             if r is not None:
                 self.asked += 1
-                self.s.sendto(enc(addr, r), ("127.0.0.1", 11001))
+                self.s.sendto(enc(addr, r), ("127.0.0.1", PORT + 1))
 
     def do(self, x, a):
         T, C = self.tracks, self.clips

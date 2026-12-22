@@ -549,7 +549,7 @@ fn form(r: &mut Rand, spec: &Spec, own: &[&'static str]) -> (String, Vec<Section
                 "outro" => r.pick(&[&[][..], &["chords"], &["drums", "break", "bass"], &["chords", "lead"]]),
                 _ => &[],
             };
-            out.push(Section { kind: kind.into(), bars, lift: 0, fade: kind == "outro" && r.chance(40), only: only.iter().map(|x| x.to_string()).collect() });
+            out.push(Section { kind: kind.into(), bars, lift: 0, fade: kind == "outro" && r.chance(40), only: only.iter().map(|x| x.to_string()).collect(), ..Default::default() });
         }
         if !dance(spec.style) && r.chance(18) {
             if let Some(i) = out.iter().rposition(|s| s.kind == "chorus").filter(|i| *i > 2) {

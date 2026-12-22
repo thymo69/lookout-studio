@@ -35,6 +35,8 @@ pub enum Intent {
     LearnSounds(usize),
     /// two takes to choose between: of a request, or of the last one on other instruments
     Versions(String),
+    /// the song as it was before the last change
+    Undo,
     /// hear version A (0) or B (1), or choose it
     Version { which: usize, choose: bool },
     /// "I love this", "I hate the bass"
@@ -65,7 +67,10 @@ pub enum Intent {
 
 pub const HELP: &str = "say it in plain words:\n\
   make a beat · a uk drill beat that slaps · produce a dark techno track at 130 bpm\n\
+  something for a rainy night drive · music for a heist · surprise me\n\
   make it darker · swap the piano for a pad · more reverb on the chords\n\
+  the middle drags · make the ending huge · too busy · let it breathe · a slow burn\n\
+  more · undo\n\
   remember I like late snares · what have you learned · forget the cowbell\n\
   make a song (whole song as Session View scenes) · turn it into a song · play the song\n\
   put it on the timeline · check the mix · fix the mix\n\
@@ -166,6 +171,28 @@ pub fn route(q: &str, has_session: bool) -> Intent {
             return Intent::Teach(q.to_string());
         }
     }
+    // the open song: back a step, the same again, or a loose direction ("the middle drags"),
+    // unless the words are plainly about a new one
+    if has_session {
+        if crate::shape::asks_back(&l) {
+            return Intent::Undo;
+        }
+        if crate::shape::asks_again(&l) {
+            if let Some(w) = crate::shape::last_words() {
+                return Intent::Change(w);
+            }
+        }
+        let trimmed = ["a bit", "a little", "a lot", "a touch", "a notch", "a tad"].iter().fold(format!(" {l} "), |t, w| t.replace(w, ""));
+        let another_one = producer::wants_sketch(q) && [" a ", " an ", " new ", " another ", " some ", " me "].iter().any(|w| trimmed.contains(w)) && !["make the ", "make this ", "make that ", "give the "].iter().any(|w| l.starts_with(w));
+        let elsewhere = l.starts_with("remember") || l.starts_with("forget") || has(&["jam", "timeline", "arrangement", "into a song", "make it a song", "the mix", "my mix", "listen", "play the", "play my", "what i'm playing", "my loop"]);
+        if !another_one && !elsewhere && !crate::brief::is_song_brief(q) && crate::shape::wants_new(q, true).is_none() {
+            if let Some(mut s) = Session::load() {
+                if !crate::shape::direct(&mut s, q, true).is_empty() {
+                    return Intent::Change(q.to_string());
+                }
+            }
+        }
+    }
     // memory
     if has(&["what do you remember", "what have you learned", "what have you learnt", "what did you learn", "what do you know about me"]) {
         let about = ["about ", "regarding "].iter().find_map(|w| l.split_once(w).map(|x| x.1.trim().trim_end_matches('?').to_string())).unwrap_or_default();
@@ -236,6 +263,10 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     if producer::wants_sketch(q) {
         return Intent::Sketch(q.to_string());
     }
+    // no noun, but plainly music: "something for a rainy night drive", "surprise me"
+    if let Some(song) = crate::shape::wants_new(q, has_session) {
+        return if song { Intent::Song(q.to_string()) } else { Intent::Sketch(q.to_string()) };
+    }
     // a change the producer understands: only if it does, so questions still reach the chat
     if has_session {
         if let Some(mut sess) = Session::load() {
@@ -281,6 +312,8 @@ fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fing
     let like = crate::reference::named_in(req, &crate::reference::all());
     let low = req.to_lowercase();
     let bpm = producer::bpm_bars_in(req).0;
+    // a picture ("a rainy night drive") narrows the genres when the words name none
+    let picture = crate::shape::picture(req);
     let styled = crate::lingo::names_a_style(req, bpm);
     let given = theory::Given {
         bpm: bpm.is_some(),
@@ -295,6 +328,9 @@ fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fing
             (producer::parse_request(req), crate::lingo::genre(req))
         } else if let Some(k) = &like {
             (producer::parse_as(req, k.style, None), None)
+        } else if let Some(g) = picture.as_ref().map(|p| r.pick(&p.genres)) {
+            let gn = crate::lingo::genre(g);
+            (producer::parse_as(req, gn.map(|g| g.base).or(Style::parse(g)).unwrap_or(Style::Ambient), gn), gn)
         } else {
             let (st, gn) = crate::lingo::pick_any(r.next(), r.next());
             (producer::parse_as(req, st, gn), gn)
@@ -312,6 +348,16 @@ fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fing
             brief.heard.retain(|h| !h.contains("the sky picked"));
             brief.heard.insert(0, format!("in the manner of {}", k.describe().replace("\n  ", "; ")));
         }
+        if let Some(p) = &picture {
+            let own = !styled && like.is_none();
+            let named = gn.unwrap_or(spec.style.name());
+            let line = p.lean(&mut spec, given, Some(named).filter(|_| own));
+            if own {
+                brief.heard.retain(|h| !h.contains("the sky picked"));
+            }
+            brief.heard.insert(0, format!("{line}, {} at {:.0} BPM", spec.key_name(), spec.bpm));
+        }
+        brief.heard.extend(crate::shape::lean_words(req, &mut spec, given, song));
         // a form written in the words isn't the one rolled: don't call it that
         let form = if kinds(&spec) == rolled { form } else { String::new() };
         if !song {
@@ -352,15 +398,45 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
                 }
             }
             theory::remember(&print);
+            let was = Session::load();
             producer::stop_song();
             let mut sess = Session::new(spec, 0);
             sess.sounds = sounds;
             memory::note_made("beat", &sess.spec, &req);
             producer::build(&sess, true, true).map(|r| {
+                crate::shape::before(was, "");
                 sess.save();
                 crate::ears::follow(&sess, crate::tray::tell);
                 r
             })
+        }
+        Intent::Undo => {
+            let Some(now) = Session::load() else { return Some(no_sketch()) };
+            let Some((mut was, words)) = crate::shape::back() else { return Some("nothing to go back to".into()) };
+            say(if words.is_empty() { "back to the one before".into() } else { format!("back to before \"{words}\"") });
+            // a sound asked for since goes back to the one there was
+            for (p, _) in now.sounds.iter() {
+                if let Some(s) = was.spec.roll.as_ref().and_then(|r| r.sounds.get(p)).cloned() {
+                    was.sounds.entry(p.clone()).or_insert(s);
+                }
+            }
+            let r = if was.song.is_empty() || now.song.is_empty() {
+                producer::stop_song();
+                if was.song.is_empty() { producer::build(&was, true, true) } else { let on = was.timeline; producer::session_song(&mut was, true, on) }
+            } else {
+                producer::apply_change(&now, &mut was, true)
+            };
+            match r {
+                Ok(r) => {
+                    was.save();
+                    Ok(r)
+                }
+                // it didn't happen, so it can be asked for again
+                Err(e) => {
+                    crate::shape::before(Some(was), &words);
+                    Err(e)
+                }
+            }
         }
         Intent::Change(req) => {
             let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
@@ -374,6 +450,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             learn_swaps(&before, &sess);
             say(format!("changing: {}", did.join(", ")));
             producer::apply_change(&before, &mut sess, true).map(|r| {
+                crate::shape::before(Some(before.clone()), &req);
                 sess.save();
                 crate::ears::follow(&sess, crate::tray::tell);
                 format!("{}\n{r}", did.join(", "))
@@ -382,7 +459,9 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         Intent::Arrange { session } => {
             let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
             say(if session { "making it a song: each section as its own scene in Session View, in order" } else { "making it a song, laid out on the Arrangement timeline" }.into());
+            let was = sess.clone();
             producer::session_song(&mut sess, true, !session).map(|r| {
+                crate::shape::before(Some(was), "");
                 sess.save();
                 r
             })
@@ -404,7 +483,9 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
                 sess.slot = d.query("/live/song/get/num_scenes", &[]).ok().and_then(|v| v.first().and_then(|a| a.as_i32())).unwrap_or(0).max(0) as usize;
             }
             let timeline = !req.to_lowercase().contains("session");
+            let was = Session::load();
             producer::session_song(&mut sess, true, timeline).map(|r| {
+                crate::shape::before(was, "");
                 sess.save();
                 crate::ears::follow(&sess, crate::tray::tell);
                 r

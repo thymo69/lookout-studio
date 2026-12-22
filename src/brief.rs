@@ -561,9 +561,8 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
             -1 => (base_bars(kind) / 2).max(4),
             _ => base_bars(kind),
         },
-        lift: 0,
-        fade: false,
         only,
+        ..Default::default()
     };
     let explicit = distinct.len() >= 3;
     let bent = !mentions.is_empty() || target_secs(&t).is_some() || has("key change") || has("modulat") || has("fade");

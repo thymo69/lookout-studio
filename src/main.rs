@@ -25,6 +25,7 @@ mod breaks;
 mod midisetup;
 mod mixcheck;
 mod recreate;
+mod shape;
 mod sky;
 mod studio;
 mod tray;

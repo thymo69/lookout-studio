@@ -132,7 +132,7 @@ fn sections(b: &[(f32, f32, f32)], dance: bool) -> Vec<Section> {
         } else {
             "verse"
         };
-        Section { kind: kind.into(), bars: (seg[i].1 * 4).min(32), lift: 0, fade: false, only: Vec::new() }
+        Section { kind: kind.into(), bars: (seg[i].1 * 4).min(32), ..Default::default() }
     }).collect()
 }
 
