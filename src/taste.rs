@@ -69,7 +69,7 @@ pub fn features(spec: &Spec, asked: &BTreeMap<String, String>, only: Option<&str
         match crate::palette::family(n) {
             Some(f) => {
                 let named = crate::palette::traits(n, f);
-                sound_features(part, n, f, ears.judge(n, f, named).unwrap_or(named), &mut out)
+                sound_features(part, n, f, ears.judge(part, n, f, named).unwrap_or(named), &mut out)
             }
             None => {
                 out.insert(format!("{part}: {n}"), 1.0);

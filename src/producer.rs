@@ -578,7 +578,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
             None => hits.to_vec(),
         };
         // a preset that holds a whole chord on one key gets one key: the root
-        let one_key = roll.and_then(|r| r.sounds.get("chords")).is_some_and(|s| crate::palette::plays_chords(s.split_once(':').map(|x| x.1).unwrap_or(s)));
+        let one_key = roll.and_then(|r| r.sounds.get("chords")).map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s)).is_some_and(|n| crate::palette::plays_chords(n) || crate::ears::one_key(n));
         let key = |pc: u8| vec![if pc % 12 > 7 { 48 + pc % 12 } else { 60 + pc % 12 }];
         let (played, played2) = if one_key { (key(pcs[0]), second.as_ref().map(|s| key(s[0]))) } else { (played, played2) };
         for &(at, dur) in &hits {

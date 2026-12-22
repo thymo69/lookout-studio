@@ -7,7 +7,7 @@ plays the same song twice. Everything local and free.
 
 It writes songs from words (modes, progressions, drum patterns, forms, over 90 genres), edits them in place and
 avoids repeating recent takes. It listens back, learns from what you pick, explains the open song and
-studies references (steps 1, 2, 6 and 7 below), tested against a stand-in for Live, not yet in Live itself.
+studies references (steps 1, 2, 6 and 7 below). Listening, measuring and explaining have run in Live itself.
 Nobody has checked the music by ear.
 
 ## Done now: choosing instruments
@@ -79,7 +79,9 @@ Standard and Max for Live.
    fader that is off (never one you moved), replaces a sound that stays silent, and warns about mud and
    clipping. "fix the mix" solos each part and also corrects the low end. "learn the sounds" plays each
    sound once and measures it: about 45 minutes for all, in as many goes as you like.
-   *Left:* run it on the real library, and set the mud line against real mixes.
+   Run on the real library 2026-12-21: all 790 sounds, none silent, 10 that play a chord from one key.
+   With it, chords for "dark techno" average 940 Hz instead of 1430, for "bright pop" 1710 instead of 1250.
+   *Left:* set the mud line against real mixes.
 2. **Learn your taste.** Two versions, you pick one; thumbs up or down on a take or a sound. Weights in
    the palette move with it, kept in a local file you can read and reset.
    Done when: after 20 choices its picks beat the untrained ones in a blind test with you.

@@ -186,10 +186,11 @@ impl Ears {
         }).collect();
         Ears { heard, cuts }
     }
-    /// A sound's traits as measured, over what its name says; None = not fit to play.
-    pub fn judge(&self, name: &str, fam: Family, named: crate::palette::Traits) -> Option<crate::palette::Traits> {
+    /// A sound's traits as measured, over what its name says; None = not fit for this part.
+    pub fn judge(&self, part: &str, name: &str, fam: Family, named: crate::palette::Traits) -> Option<crate::palette::Traits> {
         let Some(p) = self.heard.get(name) else { return Some(named) };
-        if p.silent() || p.chord || p.gaps {
+        // a chord stab is for the chords, where it gets one key; never a bass or a tune
+        if p.silent() || p.gaps || p.chord && !(part == "chords" && name.contains("Stab")) {
             return None;
         }
         let mut t = named;
@@ -216,6 +217,11 @@ pub fn known() -> Arc<Ears> {
     let e = Arc::new(Ears::new(heard));
     *c = Some((at, e.clone()));
     e
+}
+
+/// Heard to play a whole chord from one key.
+pub fn one_key(name: &str) -> bool {
+    known().heard.get(name).is_some_and(|p| p.chord)
 }
 
 fn save(heard: &BTreeMap<String, Profile>) -> anyhow::Result<()> {
@@ -572,12 +578,16 @@ mod tests {
         let heard = pads.iter().enumerate().map(|(i, n)| (n.to_string(), Profile { db: -12.0, bright: 300.0 + 200.0 * i as f32, attack: 50.0, hold: if i == 5 { 0.05 } else { 0.9 }, chord: i == 6, gaps: false })).collect();
         let e = Ears::new(heard);
         let named = crate::palette::Traits { light: 1, ..Default::default() };
-        let t = |i: usize| e.judge(pads[i], Family::Pad, named);
+        let t = |i: usize| e.judge("chords", pads[i], Family::Pad, named);
         assert_eq!(t(0).unwrap().light, -1);
         assert_eq!(t(11).unwrap().light, 1);
         assert_eq!(t(5).unwrap().hold, -1); // a "pad" that dies away
         assert!(t(6).is_none()); // plays chords
-        assert_eq!(e.judge("Never Heard Pad", Family::Pad, named), Some(named));
+        let stab = Profile { db: -12.0, bright: 900.0, attack: 5.0, hold: 0.1, chord: true, gaps: false };
+        let e2 = Ears::new([("House Stab".to_string(), stab)].into());
+        assert!(e2.judge("chords", "House Stab", Family::Pluck, named).is_some());
+        assert!(e2.judge("lead", "House Stab", Family::Pluck, named).is_none());
+        assert_eq!(e.judge("chords", "Never Heard Pad", Family::Pad, named), Some(named));
     }
 
     #[test]
