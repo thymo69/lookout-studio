@@ -279,7 +279,8 @@ fn hook(way: u8, r: &mut Rand) -> Vec<(usize, usize, usize, f32, f32)> {
             v
         }
         "ladder" => {
-            let c = r.pick(&[0usize, 4, 8, 9]);
+            // the ninth chop is the one with the clearest note (`pick`)
+            let c = 8;
             let shape = r.pick(&[[0usize, 1, 2, 1], [0, 0, 1, 2], [2, 1, 0, 1], [0, 2, 1, 3]]);
             hits(r.pick(RHYTHMS)).into_iter().enumerate().map(|(i, s)| (s, c, shape[i % 4], 0.45, if i % 4 == 0 { 0.96 } else { 0.84 })).collect()
         }
@@ -448,6 +449,12 @@ pub fn pick(h: &Heard, seed: u64) -> [usize; 12] {
         out[4 + i] = (b + i) % n;
         out[8 + i] = if hits.is_empty() { (a + i) % n } else { hits.remove(r.below(hits.len())) };
     }
+    // a chop that gets played like an instrument has to have a note in it
+    let loud = |i: &usize| s(*i).pitch.is_some() && s(*i).level > top * 0.2;
+    if let Some(best) = (0..n).filter(loud).max_by(|x, y| s(*x).level.total_cmp(&s(*y).level)) {
+        let some: Vec<usize> = (0..n).filter(loud).filter(|i| s(*i).level > s(best).level * 0.6).collect();
+        out[8] = r.pick(&some);
+    }
     out
 }
 
@@ -488,7 +495,14 @@ pub fn tune(notes: &[Note], h: &Heard, chops: &[usize; 12], spec: &Spec, chord: 
                 // more than one note at once: up by fourths and fifths, which fit the most
                 _ => base + [0, 7, 12, 19][climb.min(3)],
             };
-            let shift = shift.clamp(-24, 24);
+            // more than about an octave from home and a voice stops being one: the same note nearer
+            let mut shift = shift;
+            while shift > 14 {
+                shift -= 12;
+            }
+            while shift < -14 {
+                shift += 12;
+            }
             if moves.last().is_none_or(|m| m.1 != shift) {
                 moves.push((n.start, shift));
             }

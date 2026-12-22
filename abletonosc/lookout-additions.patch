@@ -2,7 +2,7 @@ diff --git a/abletonosc/view.py b/abletonosc/view.py
 index 76aefec..65118aa 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -48,3 +48,321 @@ class ViewHandler(AbletonOSCHandler):
+@@ -48,3 +48,333 @@ class ViewHandler(AbletonOSCHandler):
          self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
          self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
          self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
@@ -315,12 +315,24 @@ index 76aefec..65118aa 100644
 +                nxt = pts[k + 1][0] if k + 1 < len(pts) else end
 +                if nxt <= t:
 +                    continue
-+                env.insert_step(t, nxt - t, lo + max(0.0, min(1.0, v)) * (hi - lo))
++                x = lo + max(0.0, min(1.0, v)) * (hi - lo)
++                # a stepped knob drops the fraction: 10.9999 semitones would play as 10
++                if abs(x - round(x)) < 0.001:
++                    x = float(round(x))
++                env.insert_step(t, nxt - t, x)
 +                n += 1
 +            return (int(params[0]), int(params[1]), n)
 +
 +        self.osc_server.add_handler("/live/clip/automate", _safe(clip_automate))
 +        self.osc_server.add_handler("/live/arrangement/clear", _safe(arrangement_clear))
 +        self.osc_server.add_handler("/live/simpler/slice", _safe(simpler_slice))
++
++        # /live/simpler/get (track, device) -> (track, playback mode, warping, warp mode, slices, file)
++        def simpler_get(params: Optional[Tuple] = ()):
++            device = self.song.tracks[int(params[0])].devices[int(params[1]) if len(params) > 1 else 0]
++            s = device.sample
++            return (int(params[0]), int(device.playback_mode), int(s.warping), int(s.warp_mode), len(s.slices), str(s.file_path))
++
++        self.osc_server.add_handler("/live/simpler/get", _safe(simpler_get))
 +        self.osc_server.add_handler("/live/browser/list", _safe(browser_list))
 +        self.osc_server.add_handler("/live/browser/load", _safe(browser_load))

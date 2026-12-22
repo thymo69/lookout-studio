@@ -68,6 +68,7 @@ fn chops_land_on_the_chord() {
     assert!(played.iter().all(|n| (36..52).contains(&n.pitch)));
     assert!(moves.iter().all(|m| [9, 0, 4].contains(&((61 + m.1).rem_euclid(12)))), "{moves:?}");
     assert_eq!(moves[0].0, 0.0);
+    assert!(moves.iter().all(|m| m.1.abs() <= 14), "{moves:?}");
     // drums keep their own pitch
     let d = Heard { slices: vec![Slice { level: 0.2, attack: 3.0, pitch: None }; 16], key: None };
     let flat: Vec<Note> = notes.iter().map(|n| Note { pitch: 36 + (n.pitch - 36) % 12, ..*n }).collect();
