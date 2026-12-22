@@ -14,15 +14,15 @@ const PHRYGIAN: [u8; 7] = [0, 1, 3, 5, 7, 8, 10];
 const HARMONIC_MINOR: [u8; 7] = [0, 2, 3, 5, 7, 8, 11];
 const TOM: u8 = 45;
 const CRASH: u8 = 49;
-const RIDE: u8 = 51;
+pub(crate) const RIDE: u8 = 51;
 
 // General MIDI drum notes (what Live's Drum Racks map by default)
-const KICK: u8 = 36;
-const RIM: u8 = 37;
-const SNARE: u8 = 38;
+pub(crate) const KICK: u8 = 36;
+pub(crate) const RIM: u8 = 37;
+pub(crate) const SNARE: u8 = 38;
 const CLAP: u8 = 39;
-const HAT: u8 = 42;
-const OPEN_HAT: u8 = 46;
+pub(crate) const HAT: u8 = 42;
+pub(crate) const OPEN_HAT: u8 = 46;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Note {
@@ -501,6 +501,7 @@ fn voice(pcs: &[u8], prev: &[u8], dark: i8) -> Vec<u8> {
     best.1
 }
 
+#[derive(Clone)]
 pub struct Part {
     pub name: &'static str,
     pub notes: Vec<Note>,
@@ -1308,6 +1309,12 @@ pub struct Session {
     /// part -> [volume, pan, reverb] changes on top of the style's mix
     #[serde(default)]
     pub mix: std::collections::BTreeMap<String, [f32; 3]>,
+    /// part -> [lows, mids, highs in dB, width] on top of the style's channel strip (`engineer`)
+    #[serde(default)]
+    pub desk: std::collections::BTreeMap<String, [f32; 4]>,
+    /// parts whose strip has to be set again (all of them for a new take)
+    #[serde(skip)]
+    pub remix: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub muted: std::collections::BTreeSet<String>,
     /// parts asked to have no effects ("no effects on the bass"); "*" = all
@@ -1455,7 +1462,7 @@ fn sidechain_on(d: &Daw, track: usize, devs: &[String], style: Style, part: &str
 
 impl Session {
     pub fn new(spec: Spec, slot: usize) -> Session {
-        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new(), push: 0, timeline: true, dressed: Default::default(), only: None}
+        Session { spec, slot, sections: vec![(slot, "main".into())], sounds: Default::default(), mix: Default::default(), desk: Default::default(), remix: ["drums", "break", "bass", "chords", "lead"].map(String::from).into(), muted: Default::default(), nofx: Default::default(), pump: 0, song: Vec::new(), ending: None, rest: Vec::new(), push: 0, timeline: true, dressed: Default::default(), only: None}
     }
     pub(crate) fn path() -> std::path::PathBuf {
         // tests never touch the real session
@@ -1537,7 +1544,7 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
 /// Is this device one of the producer's effects (for any style)? Those get swapped on a restyle;
 /// anything else on the track is the user's and stays.
 pub fn is_our_fx(dev: &str) -> bool {
-    dev == SIDECHAIN || Style::ALL.iter().any(|st| ["drums", "break", "bass", "chords", "lead"].iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
+    crate::engineer::is_desk(dev) || Style::ALL.iter().any(|st| ["drums", "break", "bass", "chords", "lead"].iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
 }
 
 /// Make the effects after the instrument match `want`: remove the producer's old ones, add the new.
@@ -1546,13 +1553,13 @@ pub fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String
 }
 
 fn fx_on(d: &Daw, track: usize, devs: &[String], want: &[&str]) -> anyhow::Result<Vec<String>> {
-    // the sidechain compressor is apply_sidechain's to manage
-    let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x) && x.as_str() != SIDECHAIN).collect();
+    // the channel strip and the sidechain compressor have their own keepers
+    let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x) && !crate::engineer::is_desk(x)).collect();
     if have.len() == want.len() && have.iter().zip(want).all(|(h, w)| h.eq_ignore_ascii_case(w)) {
         return Ok(want.iter().map(|x| x.to_string()).collect());
     }
     for (i, dev) in devs.iter().enumerate().rev() {
-        if is_our_fx(dev) && dev != SIDECHAIN {
+        if is_our_fx(dev) && !crate::engineer::is_desk(dev) {
             d.send("/live/track/delete_device", &[Arg::Int(track as i32), Arg::Int(i as i32)]).ok();
         }
     }
@@ -1682,9 +1689,14 @@ fn sound_for(phrase: &str) -> (Option<&'static str>, &'static str, String) {
 /// the lead") is its own change, so a move only goes to the part named in its clause.
 pub fn revise(sess: &mut Session, request: &str) -> Vec<String> {
     // places in the song, complaints and shapes ("the middle drags", "too busy", "a slow burn")
+    // the engineer's words first ("muddy", "ghost notes"); what's left of the line goes on
+    let (mut mixed, rest) = crate::engineer::direct(sess, request);
+    let Some(rest) = rest else { return mixed };
+    let request = rest.as_str();
     let mut did = crate::shape::direct(sess, request, true);
     if !did.is_empty() {
-        return did;
+        mixed.extend(did);
+        return mixed;
     }
     let lower = request.to_lowercase();
     for clause in lower.split([',', ';']).flat_map(|c| c.split(" and ")).flat_map(|c| c.split(" then ")) {
@@ -1695,7 +1707,8 @@ pub fn revise(sess: &mut Session, request: &str) -> Vec<String> {
     if did.is_empty() {
         did = crate::shape::direct(sess, request, false);
     }
-    did
+    mixed.extend(did);
+    mixed
 }
 
 pub(crate) fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
@@ -2062,8 +2075,11 @@ fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, mut devs: 
     // effects after the instrument
     if instruments && !devs.is_empty() {
         let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part)).unwrap_or(fx(s.style, part)) };
-        let same = devs.iter().filter(|x| is_our_fx(x) && x.as_str() != SIDECHAIN).map(|x| x.to_lowercase()).eq(want.iter().map(|x| x.to_lowercase()));
+        let same = devs.iter().filter(|x| is_our_fx(x) && !crate::engineer::is_desk(x)).map(|x| x.to_lowercase()).eq(want.iter().map(|x| x.to_lowercase()));
         if !same && fx_on(d, track, &devs, want).is_ok() {
+            devs = devices(d, track);
+        }
+        if crate::engineer::desk_on(d, sess, part, track, &devs) {
             devs = devices(d, track);
         }
         let pump = if sess.nofx.contains(part) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
@@ -2108,6 +2124,7 @@ fn finished(sess: &Session) -> Sketch {
             p.notes.clear();
         }
     }
+    crate::engineer::play(&spec, kind_word(&sess.section()), &mut sk.parts);
     if let Some((kind, next)) = &sess.ending {
         let beats = sk.spec.bars as f32 * 4.0;
         let (fb, fparts) = transition(&sk.spec, kind, next);
@@ -2231,11 +2248,17 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let knobs = crate::automation::knobs(&d, &clips.iter().map(|c| (c.1.track, c.2.clone())).collect::<Vec<_>>());
     // the knobs move with the section (a loop on its own just breathes)
     let kind = sess.ending.as_ref().map(|e| e.0.as_str()).unwrap_or("loop");
+    let moving = |i: usize| -> Vec<(Vec<Arg>, String)> {
+        let (part, c, devs, ..) = &clips[i];
+        let mut m = crate::automation::moves(&knobs[i], c.track, slot, part, kind, beats, s.seed);
+        m.extend(crate::engineer::width_move(sess, part, kind_word(&sess.section()), c.track, slot, beats, devs).map(|a| (a, "width".to_string())));
+        m
+    };
     let mut b = Batch::default();
     let mut asked = Vec::new();
-    for ((part, clip, _, has, ..), knobs) in clips.iter().zip(&knobs) {
+    for (i, (_, clip, _, has, ..)) in clips.iter().enumerate() {
         let notes = clip.put(&mut b, *has);
-        let moves: Vec<(usize, String)> = crate::automation::moves(knobs, clip.track, slot, part, kind, beats, s.seed).into_iter().map(|(args, what)| (b.ask("/live/clip/automate", args), what)).collect();
+        let moves: Vec<(usize, String)> = moving(i).into_iter().map(|(args, what)| (b.ask("/live/clip/automate", args), what)).collect();
         asked.push((notes, moves));
     }
     let mut replies = d.run(b);
@@ -2245,7 +2268,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
             let c = &clips[i].1;
             write_clip(&d, c.track, c.slot, c.beats, &c.name, &c.notes)?;
             let mut b = Batch::default();
-            let again: Vec<(usize, String)> = crate::automation::moves(&knobs[i], c.track, slot, clips[i].0, kind, beats, s.seed).into_iter().map(|(args, what)| (replies.len() + b.ask("/live/clip/automate", args), what)).collect();
+            let again: Vec<(usize, String)> = moving(i).into_iter().map(|(args, what)| (replies.len() + b.ask("/live/clip/automate", args), what)).collect();
             replies.extend(d.run(b));
             asked[i].1 = again;
         }
@@ -2674,11 +2697,16 @@ pub fn song_edits(before: &Session, after: &Session) -> Option<Vec<Vec<&'static 
     )
 }
 
+/// Parts whose channel strip a change moved.
+fn remixed(before: &Session, after: &Session) -> std::collections::BTreeSet<String> {
+    ["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| crate::engineer::strip(before, p) != crate::engineer::strip(after, p)).map(String::from).collect()
+}
+
 /// Parts whose track needs its sound or effects changed.
 fn redress(before: &Session, after: &Session) -> Vec<&'static str> {
     let look = |s: &Session, p: &str| {
         let r = s.spec.roll.as_ref();
-        (s.sounds.get(p).cloned(), r.and_then(|r| r.sounds.get(p).cloned()), r.map(|r| r.fx).filter(|_| p == "chords" || p == "lead"), s.nofx.contains(p) || s.nofx.contains("*"), s.pump, s.spec.style)
+        (s.sounds.get(p).cloned(), r.and_then(|r| r.sounds.get(p).cloned()), r.map(|r| r.fx).filter(|_| p == "chords" || p == "lead"), s.nofx.contains(p) || s.nofx.contains("*"), s.pump, s.spec.style, crate::engineer::strip(s, p).knobs())
     };
     ["drums", "break", "bass", "chords", "lead"].into_iter().filter(|p| look(before, p) != look(after, p)).collect()
 }
@@ -2688,6 +2716,7 @@ fn redress(before: &Session, after: &Session) -> Vec<&'static str> {
 /// loop that section over the song).
 pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow::Result<String> {
     if before.song.is_empty() {
+        sess.remix = remixed(before, sess);
         return build(sess, play, true);
     }
     stop_song();
@@ -2716,6 +2745,13 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
     };
     let started = std::time::Instant::now();
     let dress_again = redress(before, sess);
+    sess.remix = remixed(before, sess);
+    // new sounds and effects have new knobs, so those clips get their curves again; turning an EQ
+    // or the sidechain leaves the clips alone, except for the chords' width, which is in them
+    let recurve: Vec<&'static str> = dress_again.iter().copied().filter(|p| {
+        let same_desk = Session { desk: sess.desk.clone(), pump: sess.pump, ..before.clone() };
+        redress(&same_desk, sess).contains(p) || *p == "chords" && crate::engineer::strip(before, p).width != crate::engineer::strip(sess, p).width
+    }).collect();
     let mut report = Vec::new();
     let mut tracks: std::collections::BTreeMap<&str, usize> = Default::default();
     {
@@ -2740,8 +2776,7 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
     let mut touched: std::collections::BTreeSet<&str> = Default::default();
     let mut dressed: std::collections::BTreeSet<String> = tracks.keys().map(|k| k.to_string()).collect();
     for (i, parts) in edits.iter().enumerate() {
-        // a new sound has new knobs, so its clips get their curves again
-        let parts: std::collections::BTreeSet<&str> = parts.iter().chain(&dress_again).copied().collect();
+        let parts: std::collections::BTreeSet<&str> = parts.iter().chain(&recurve).copied().collect();
         if parts.is_empty() {
             continue;
         }

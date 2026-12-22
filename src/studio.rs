@@ -73,7 +73,9 @@ pub const HELP: &str = "say it in plain words:\n\
   more · undo\n\
   remember I like late snares · what have you learned · forget the cowbell\n\
   make a song (whole song as Session View scenes) · turn it into a song · play the song\n\
-  put it on the timeline · check the mix · fix the mix\n\
+  put it on the timeline · check the mix · mix it like an engineer · explain the mix\n\
+  it's muddy · too boomy · I can't hear the lead · make it wider · more air\n\
+  more creative flavor · add ghost notes · double the lead · stutter the chords\n\
   give me two versions · pick B · I love this · I hate the bass · what's my taste\n\
   why does this chord work · explain the bass · what scale is this\n\
   study C:\\music\\song.mp3 · make a song like the reference · learn the sounds\n\
@@ -185,6 +187,11 @@ pub fn route(q: &str, has_session: bool) -> Intent {
         let trimmed = ["a bit", "a little", "a lot", "a touch", "a notch", "a tad"].iter().fold(format!(" {l} "), |t, w| t.replace(w, ""));
         let another_one = producer::wants_sketch(q) && [" a ", " an ", " new ", " another ", " some ", " me "].iter().any(|w| trimmed.contains(w)) && !["make the ", "make this ", "make that ", "give the "].iter().any(|w| l.starts_with(w));
         let elsewhere = l.starts_with("remember") || l.starts_with("forget") || has(&["jam", "timeline", "arrangement", "into a song", "make it a song", "the mix", "my mix", "listen", "play the", "play my", "what i'm playing", "my loop"]);
+        // the engineer's words ("the mix is muddy", "add ghost notes")
+        let question = q.ends_with('?') || ["how ", "what ", "why ", "is ", "does ", "remember", "forget"].iter().any(|w| l.starts_with(w));
+        if !another_one && !question && !crate::brief::is_song_brief(q) && Session::load().is_some_and(|s| crate::engineer::is_mine(q, &s)) {
+            return Intent::Change(q.to_string());
+        }
         if !another_one && !elsewhere && !crate::brief::is_song_brief(q) && crate::shape::wants_new(q, true).is_none() {
             if let Some(mut s) = Session::load() {
                 if !crate::shape::direct(&mut s, q, true).is_empty() {
@@ -244,7 +251,7 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     if has_session && has(&["check the mix", "check my mix", "check mix", "mix check", "how does the mix", "how's the mix", "hows the mix", "listen to the mix"]) {
         return Intent::Check { fix: false, parts: true };
     }
-    if has_session && has(&["fix the mix", "fix my mix", "balance the mix", "mix it"]) {
+    if has_session && has(&["fix the mix", "fix my mix", "balance the mix", "do a mix", "do the mix", "mix this", "mix the song", "mix the track", "make it sound professional", "polish the mix", "like a real engineer", "like an engineer"]) || has_session && ["mix it", "mix it down", "mixdown"].contains(&l.trim_end_matches(['.', '!'])) {
         return Intent::Check { fix: true, parts: true };
     }
     if has_session && has(&["timeline", "arrangement view", "arrangement", "arranger"]) && has(&["song", "lay", "put", "arrange", "move", "it"]) {

@@ -158,6 +158,8 @@ pub struct Picture {
 
 /// The picture the words paint, if any ("a rainy night drive": rain, night and driving together).
 pub fn picture(text: &str) -> Option<Picture> {
+    // "ghost notes" are drumming, not a haunted house
+    let text = &text.to_lowercase().replace("ghost note", "").replace("ghost snare", "");
     let t = plain(text);
     // the longest words first, so "late night" isn't also "night"
     let mut hits: Vec<(usize, usize, &'static str, &'static Scene)> = Vec::new();

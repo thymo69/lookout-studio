@@ -325,6 +325,17 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
             Ok((lines, heard)) => {
                 report.extend(lines);
                 for (p, dv, why) in low_end(&heard).into_iter().filter(|_| fix) {
+                    // too much bottom in the chords is the EQ's job, not the fader's
+                    if let (true, Some((_, t))) = (p == "chords", tracks.iter().find(|x| x.0 == p)) {
+                        let e = sess.desk.entry(p.clone()).or_insert([0.0; 4]);
+                        e[0] = (e[0] - 3.0).max(-12.0);
+                        sess.remix = [p.clone()].into();
+                        let devs = crate::producer::devices(&d, *t);
+                        crate::engineer::desk_on(&d, sess, &p, *t, &devs);
+                        report.push(format!("  {p}: lows down 3 dB: {why}"));
+                        sess.save();
+                        continue;
+                    }
                     let m = sess.mix.entry(p.clone()).or_insert([0.0; 3]);
                     m[0] = (m[0] + dv).clamp(-0.4, 0.3);
                     if let Some((_, t)) = tracks.iter().find(|x| x.0 == p) {

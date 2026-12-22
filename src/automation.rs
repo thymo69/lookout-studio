@@ -58,7 +58,7 @@ pub fn knobs(d: &Daw, tracks: &[(usize, Vec<String>)]) -> Vec<Vec<Knob>> {
     let new: Vec<&(usize, Vec<String>)> = tracks.iter().filter(|(t, devs)| seen.get(t).is_none_or(|x| x.1 != *devs)).collect();
     let mut b = Batch::default();
     for (t, devs) in &new {
-        for dev in 0..devs.len() {
+        for dev in sounding(devs) {
             for what in ["name", "value", "min", "max"] {
                 b.ask(&format!("/live/device/get/parameters/{what}"), vec![Arg::Int(*t as i32), Arg::Int(dev as i32)]);
             }
@@ -68,7 +68,7 @@ pub fn knobs(d: &Daw, tracks: &[(usize, Vec<String>)]) -> Vec<Vec<Knob>> {
     for (t, devs) in new {
         let mut out: Vec<Knob> = Vec::new();
         let mut whole = true;
-        for dev in 0..devs.len() {
+        for dev in sounding(devs) {
             let [pn, pv, lo, hi] = [(); 4].map(|_| replies.next().and_then(|r| r.ok()).unwrap_or_default());
             whole &= [&pn, &pv, &lo, &hi].iter().all(|v| !v.is_empty());
             for (i, n) in pn.iter().skip(2).enumerate() {
@@ -92,6 +92,11 @@ pub fn knobs(d: &Daw, tracks: &[(usize, Vec<String>)]) -> Vec<Vec<Knob>> {
         }
     }
     tracks.iter().map(|(t, _)| seen.get(t).map(|x| x.2.clone()).unwrap_or_default()).collect()
+}
+
+/// The devices with a sound of their own: an EQ or a sidechain moving by itself would undo the mix.
+fn sounding(devs: &[String]) -> impl Iterator<Item = usize> + '_ {
+    (0..devs.len()).filter(|i| !crate::engineer::is_desk(&devs[*i]))
 }
 
 fn ramp(a: f32, b: f32, x: f32) -> f32 {

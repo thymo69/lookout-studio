@@ -202,6 +202,9 @@ pub struct Roll {
     /// wabi-sabi: loose timing, uneven touch, gaps, worn tape, endings that don't quite close
     #[serde(default)]
     pub wabi: bool,
+    /// the production touches played into it (`engineer::TOUCHES`)
+    #[serde(default)]
+    pub touches: Vec<String>,
 }
 
 /// The chords of a clip, bar by bar, or None when the words, the player or an older session
@@ -721,7 +724,10 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         form,
         genre: genre.unwrap_or("").into(),
         wabi,
+        touches: Vec::new(),
     });
+    let touches = crate::engineer::roll(spec, &t);
+    spec.roll.as_mut().unwrap().touches = touches;
 }
 
 /// The instruments for a take. `asked` holds the sounds the words chose.
@@ -958,6 +964,7 @@ pub fn describe(spec: &Spec) -> String {
     v.push(format!("groove {}", r.groove + 1));
     let on = |p: &str| r.sounds.get(p).map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string());
     v.push(["bass", "chords", "lead"].iter().filter(|p| **p != "lead" || spec.lead).filter_map(|p| on(p).map(|s| format!("{s} on the {p}"))).chain(on("drums")).collect::<Vec<_>>().join(", "));
+    v.extend(crate::engineer::touches(spec).iter().map(|t| t.says.to_string()));
     if r.wabi {
         v.push("wabi-sabi: loose, sparse, worn tape, left a little unfinished".into());
     }

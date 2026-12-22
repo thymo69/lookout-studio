@@ -37,6 +37,7 @@ mod theory;
 mod genres;
 mod palette;
 mod ears;
+mod engineer;
 mod taste;
 mod teach;
 mod reference;

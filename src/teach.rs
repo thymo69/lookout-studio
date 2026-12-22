@@ -15,6 +15,9 @@ pub fn asks(l: &str) -> bool {
     let question = ["why ", "how come ", "explain", "teach me", "what makes ", "what's happening", "whats happening", "what is happening", "tell me about ", "walk me through ", "break down ", "what is the ", "what's the ", "whats the ", "what are the ", "what scale", "what mode", "what chords", "what key", "how does the ", "how is the "].iter().any(|w| l.starts_with(w));
     let about = has(&["chord", "chords", "progression", "harmony", "bass", "bassline", "melody", "lead", "drums", "beat", "groove", "rhythm", "scale", "mode", "key", "structure", "form", "intro", "verse", "chorus", "drop", "bridge", "breakdown", "outro", "song", "track", "sounds", "instruments", "arrangement"]);
     let here = has(&["this", "the", "it", "my", "these", "here", "our"]);
+    if question && has(&["mix", "eq", "mixing", "tricks", "touches"]) && here && !has(&["make", "usually", "generally", "sound"]) {
+        return true;
+    }
     // "make" and friends ask for a change, "mix" for a check
     question && about && here && n <= 14 && !has(&["make", "mix", "usually", "generally", "most", "should"])
 }
@@ -165,6 +168,9 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
     let l = q.to_lowercase();
     let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric()).collect();
     let has = |w: &[&str]| words.iter().any(|x| w.contains(x));
+    if has(&["mix", "eq", "mixing", "tricks", "touches"]) {
+        return crate::engineer::explain(sess);
+    }
     let now = has(&["this", "that", "here"]);
     let sec = section_of(&l, sess, at.filter(|_| now));
     let s = sec.as_ref().map(|x| x.1.clone()).unwrap_or_else(|| sess.spec.clone());
