@@ -2,7 +2,7 @@ diff --git a/abletonosc/view.py b/abletonosc/view.py
 index 76aefec..65118aa 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -48,3 +48,333 @@ class ViewHandler(AbletonOSCHandler):
+@@ -48,3 +48,349 @@ class ViewHandler(AbletonOSCHandler):
          self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
          self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
          self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
@@ -86,6 +86,7 @@ index 76aefec..65118aa 100644
 +        #   -> (track, slices, beats, file, length, sample rate, each slice's start)
 +        # Puts a Simpler holding a loop into Slicing mode, warped (so it follows the tempo),
 +        # cut on a beat grid: division 0 = 1/16, 2 = 1/8, 4 = 1/4. Slice n plays from MIDI note 36 + n.
++        # Below zero it is cut where the sounds start instead: -1 to -100 is Live's sensitivity.
 +        _turned = {}
 +
 +        def simpler_slice(params: Optional[Tuple] = ()):
@@ -115,8 +116,12 @@ index 76aefec..65118aa 100644
 +            except Exception:
 +                sample.warp_mode = 0
 +            device.playback_mode = 2  # Slicing
-+            sample.slicing_style = 1  # Beat
-+            sample.slicing_beat_division = division
++            if division < 0:
++                sample.slicing_style = 0  # Transient
++                sample.slicing_sensitivity = min(1.0, -division / 100.0)
++            else:
++                sample.slicing_style = 1  # Beat
++                sample.slicing_beat_division = division
 +            beats = 0.0
 +            try:
 +                markers = list(sample.warp_markers)
@@ -326,6 +331,17 @@ index 76aefec..65118aa 100644
 +        self.osc_server.add_handler("/live/clip/automate", _safe(clip_automate))
 +        self.osc_server.add_handler("/live/arrangement/clear", _safe(arrangement_clear))
 +        self.osc_server.add_handler("/live/simpler/slice", _safe(simpler_slice))
++
++        # /live/simpler/cuts (track, device, frame...) -> (track, frame...): slices exactly there
++        def simpler_cuts(params: Optional[Tuple] = ()):
++            sample = self.song.tracks[int(params[0])].devices[int(params[1])].sample
++            sample.slicing_style = 3  # Manual
++            sample.clear_slices()
++            for f in params[2:]:
++                sample.insert_slice(int(f))
++            return (int(params[0]),) + tuple(int(x) for x in sample.slices)
++
++        self.osc_server.add_handler("/live/simpler/cuts", _safe(simpler_cuts))
 +
 +        # /live/simpler/get (track, device) -> (track, playback mode, warping, warp mode, slices, file)
 +        def simpler_get(params: Optional[Tuple] = ()):

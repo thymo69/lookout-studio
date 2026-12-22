@@ -140,6 +140,7 @@ class Live(threading.Thread):
             n = int(os.environ.get("SLICES", 16))
             size = os.path.getsize(f) // 6 if f else 0
             return [a[0], n, 0, f.replace("\\", "/"), size, 44100] + [i * size // n for i in range(n)] if f else [a[0], n, 0, "", 0, 0]
+        if x == "/live/simpler/cuts": return [a[0]] + sorted({1, *a[2:]})
         if x == "/live/arrangement/clear": self.arr[a[0]] = []; return [a[0]]
         if x == "/live/arrangement/place":
             if (a[0], a[1]) not in C: return [a[0], a[2], 0.0]

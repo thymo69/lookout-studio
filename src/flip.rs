@@ -45,14 +45,14 @@ pub const WAYS: &[Way] = &[
     Way { name: "answer", says: "short replies in the gaps", words: &["answer", "answers", "reply", "replies", "sparse", "gaps"] },
 ];
 
-/// Rhythms for the hook, over two bars of 16ths.
+/// Rhythms for the hook, over two bars of 16ths, each with room to breathe at the end.
 const RHYTHMS: &[&str] = &[
-    "x..x..x...x.x...x..x..x.....x.x.",
-    "..x..x.x..x.....x..x.x....x..x..",
-    "x.....x.x..x....x.....x...x.x.x.",
-    "x..x..x..x..x...x..x..x..x..x.x.",
-    "..x...x...x..x....x...x.x...x...",
-    "x.x...x..x....x.x.x...x..x..x...",
+    "x..x..x.....x...x..x..x.x.......",
+    "..x..x..x.......x..x.x....x.....",
+    "x.....x...x.....x.....x...x.x...",
+    "x..x....x..x....x..x......x.x...",
+    "..x...x...x.....x...x.x...x.....",
+    "x.x...x.....x...x.x...x..x......",
 ];
 const GATES: &[&str] = &["x.xx.xx.x.xx.x.x", "x.x.xx.xx.x.xxx.", "xx.xx.xx.xx.x.x.", "x..xx..xx..xx.x."];
 
@@ -154,7 +154,8 @@ fn named(t: &str) -> Option<String> {
             return Some(format!("user_library:{}", own.join(" ")));
         }
     }
-    let words: Vec<&str> = t.split_whitespace().filter(|w| !skip.contains(w)).collect();
+    // "make a beat with a vocal sample" doesn't name "Vocal Demo Make You Mine"
+    let words: Vec<&str> = t.split_whitespace().filter(|w| !skip.contains(w) && (!["make", "you", "low", "high", "main", "demo"].contains(w) || t.contains("make you mine"))).collect();
     let score = |n: &str| norm(n).split_whitespace().filter(|w| words.contains(w) && w.parse::<u32>().is_err()).count();
     LIBRARY.iter().flat_map(|l| l.1).map(|n| (score(n), *n)).filter(|x| x.0 >= 2).max_by_key(|x| x.0).map(|x| format!("samples:{}", x.1))
 }
@@ -235,12 +236,16 @@ pub fn play(spec: &Spec, kind: &str) -> Vec<Note> {
             for &(step, chop, climb, len, force) in &hook {
                 // the third time round it plays the other phrase
                 let chop = if in_eight == 2 && chop < 8 { (chop + 4) % 8 } else { chop };
+                // the answer stops short: a hook needs a hole after it
+                if in_eight == 1 && step >= 26 {
+                    continue;
+                }
                 out.push((t0 + step as f32 * 0.25, chop, climb, len, force * if kind == "intro" { 0.8 } else { 1.0 }));
             }
             // and the fourth ends in a roll
             if in_eight == 3 && kind != "intro" {
                 out.retain(|x| x.0 < t0 + 7.0 - 0.01);
-                out.extend((0..8).map(|i| (t0 + 7.0 + i as f32 * 0.125, 8, i / 4, 0.12, 0.6 + 0.05 * i as f32)));
+                out.extend((0..4).map(|i| (t0 + 7.0 + i as f32 * 0.25, 8, i / 2, 0.22, 0.7 + 0.08 * i as f32)));
             }
         }
     }
@@ -251,7 +256,7 @@ pub fn play(spec: &Spec, kind: &str) -> Vec<Note> {
     for (i, &(t, chop, climb, len, force)) in out.iter().enumerate() {
         let next = out.get(i + 1).map(|x| x.0).unwrap_or(end);
         // the offbeats swing with the band
-        let late = |t: f32| if (t * 2.0).fract().abs() < 1e-3 && (t * 2.0) as i32 % 2 == 1 { roll.swing } else { 0.0 };
+        let late = |t: f32| crate::theory::late(spec, t);
         v.push(Note { pitch: (36 + chop + 12 * climb) as u8, start: t + late(t), dur: (next + late(next) - t - late(t)).min(len).min(end - t - late(t)).max(0.05), vel: (force * 112.0).clamp(30.0, 124.0) as u8 });
     }
     v
@@ -264,7 +269,7 @@ fn hook(way: u8, r: &mut Rand) -> Vec<(usize, usize, usize, f32, f32)> {
         "run" => {
             // a phrase starts, starts again, then the other phrase answers
             let shapes: [&[(usize, usize)]; 3] = [&[(0, 0), (2, 1), (4, 0), (6, 1), (8, 2), (10, 3), (16, 0), (18, 1), (20, 4), (22, 5), (24, 6), (26, 7)], &[(0, 0), (2, 1), (4, 2), (7, 0), (9, 1), (11, 2), (16, 4), (18, 5), (20, 6), (23, 4), (25, 5), (28, 9)], &[(0, 0), (3, 0), (6, 0), (8, 1), (10, 2), (12, 3), (16, 4), (19, 4), (22, 4), (24, 5), (26, 6), (28, 7)]];
-            r.pick(&shapes).iter().map(|&(s, c)| (s, c, 0, 0.5, if s % 4 == 0 { 0.95 } else { 0.85 })).collect()
+            r.pick(&shapes).iter().map(|&(s, c)| (s, c, 0, 1.0, if s % 4 == 0 { 0.95 } else { 0.85 })).collect()
         }
         "gate" => {
             let g = hits(r.pick(GATES));
@@ -294,7 +299,7 @@ fn hook(way: u8, r: &mut Rand) -> Vec<(usize, usize, usize, f32, f32)> {
             // a few chops, one of them coming back, and the second bar ending another way
             let few = [r.below(4), r.below(4) + 4, 8 + r.below(4), r.below(8)];
             let word = r.pick(&[[0usize, 1, 0, 2, 0, 1, 3, 2], [0, 0, 1, 2, 0, 0, 1, 3], [0, 1, 2, 0, 1, 2, 3, 3], [0, 2, 0, 1, 0, 2, 3, 1]]);
-            hits(r.pick(RHYTHMS)).into_iter().enumerate().map(|(i, s)| (s, few[word[i % 8]], usize::from(i % 8 == 6 && r.chance(40)), 0.5, if s % 4 == 0 { 0.96 } else { 0.84 })).collect()
+            hits(r.pick(RHYTHMS)).into_iter().enumerate().map(|(i, s)| (s, few[word[i % 8]], usize::from(i % 8 == 6 && r.chance(40)), 1.0, if s % 4 == 0 { 0.96 } else { 0.84 })).collect()
         }
     }
 }
@@ -309,6 +314,8 @@ pub struct Slice {
     pub attack: f32,
     /// as a key number, if it has one clear pitch
     pub pitch: Option<f32>,
+    /// how long it lasts at the song's tempo, in beats (0 = not known)
+    pub beats: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -316,6 +323,69 @@ pub struct Heard {
     pub slices: Vec<Slice>,
     /// the sample's own key: (home note, minor or not if that's known)
     pub key: Option<(u8, Option<bool>)>,
+    /// how loud the recording is
+    pub db: Option<f32>,
+}
+
+/// Where a recording's syllables and notes start, in frames: where new partials appear, also
+/// when the voice never stops between them.
+pub fn cuts(path: &str) -> Option<Vec<usize>> {
+    static SEEN: std::sync::Mutex<BTreeMap<String, Vec<usize>>> = std::sync::Mutex::new(BTreeMap::new());
+    if path.is_empty() {
+        return None;
+    }
+    if let Some(v) = SEEN.lock().unwrap().get(path) {
+        return Some(v.clone());
+    }
+    let (x, sr) = crate::breaks::read_audio(std::path::Path::new(path)).ok()?;
+    let v = onsets(&x[..x.len().min(sr as usize * 60)], sr);
+    SEEN.lock().unwrap().insert(path.into(), v.clone());
+    Some(v)
+}
+
+fn onsets(x: &[f32], sr: f32) -> Vec<usize> {
+    const N: usize = 1024;
+    const HOP: usize = 256;
+    const BANDS: usize = 48;
+    let k = (sr / 22050.0).floor().max(1.0) as usize;
+    let low: Vec<f32> = x.chunks_exact(k).map(|c| c.iter().sum::<f32>() / k as f32).collect();
+    let sr = sr / k as f32;
+    if low.len() < N * 4 {
+        return Vec::new();
+    }
+    let edge = |i: usize| 120.0 * (8000.0f32 / 120.0).powf(i as f32 / BANDS as f32) * N as f32 / sr;
+    let mut raw: Vec<[f32; BANDS]> = Vec::new();
+    let mut level = Vec::new();
+    for f in low.windows(N).step_by(HOP) {
+        let s = crate::ears::spectrum(f, N);
+        let mut b = [0.0f32; BANDS];
+        for (i, b) in b.iter_mut().enumerate() {
+            let (from, to) = (edge(i).ceil() as usize, (edge(i + 1).ceil() as usize).min(s.len()));
+            *b = s[from.min(to)..to].iter().sum();
+        }
+        raw.push(b);
+        level.push((f.iter().map(|v| v * v).sum::<f32>() / N as f32).sqrt());
+    }
+    let top = raw.iter().flatten().copied().fold(1e-9, f32::max);
+    let loud = level.iter().copied().fold(1e-9, f32::max);
+    raw.iter_mut().flatten().for_each(|v| *v = (1.0 + 100.0 * *v / top).log10());
+    // against the neighbouring bands of three frames ago, so vibrato isn't a new note
+    let flux: Vec<f32> = (0..raw.len())
+        .map(|i| if i < 3 { 0.0 } else { (0..BANDS).map(|b| (raw[i][b] - raw[i - 3][b.saturating_sub(1)..(b + 2).min(BANDS)].iter().copied().fold(0.0, f32::max)).max(0.0)).sum() })
+        .collect();
+    let t = HOP as f32 / sr;
+    let w = (0.05 / t) as usize;
+    let mut out: Vec<usize> = Vec::new();
+    for i in 0..flux.len() {
+        let near = &flux[i.saturating_sub(w)..(i + w + 1).min(flux.len())];
+        let mut wide = flux[i.saturating_sub(6 * w)..(i + 6 * w).min(flux.len())].to_vec();
+        wide.sort_by(f32::total_cmp);
+        if flux[i] >= near.iter().copied().fold(0.0, f32::max) && flux[i] > wide[wide.len() / 2] * 1.6 + 0.35 && level[(i + 4).min(level.len() - 1)] > loud * 0.06 && out.last().is_none_or(|l| (i - l) as f32 * t > 0.12) {
+            out.push(i);
+        }
+    }
+    // a hair before the change, so the consonant is in
+    out.iter().map(|i| ((i * HOP + N / 2) as f32 - 0.02 * sr).max(0.0) as usize * k).collect()
 }
 
 /// "Chugged Arp Fmin", "G# Minor", "BbMaj", "Mority Dm", "Beefy Chop F#": the key in a name.
@@ -382,7 +452,8 @@ fn key_of(x: &[f32], sr: f32) -> Option<(u8, Option<bool>)> {
 }
 
 /// Listen to a loop's slices (`starts` in frames).
-pub fn hear(name: &str, x: &[f32], sr: f32, starts: &[usize]) -> Heard {
+/// `beats`: how long the whole recording is at the song's tempo.
+pub fn hear(name: &str, x: &[f32], sr: f32, starts: &[usize], beats: f32) -> Heard {
     let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32).sqrt();
     // the pitch finder needs no more than 11 kHz
     let k = (sr / 11025.0).floor().max(1.0) as usize;
@@ -393,32 +464,37 @@ pub fn hear(name: &str, x: &[f32], sr: f32, starts: &[usize]) -> Heard {
             let s = s.min(x.len());
             let e = starts.get(i + 1).copied().unwrap_or(x.len()).clamp(s, x.len()).min(s + sr as usize);
             let w = (sr * 0.03) as usize;
-            // past the consonant or the pick, in the body of the note, twice: it has to agree
-            let look = |at: f32| -> Option<f32> {
-                let a = s + ((e - s) as f32 * at) as usize;
-                let low: Vec<f32> = x[a..(a + 1024 * k).min(x.len())].chunks(k).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
-                if low.len() < 1024 || rms(&low) < 0.004 {
-                    return None;
-                }
-                crate::live::yin(&low, sr / k as f32, 70.0, 1100.0).filter(|p| p.1 > 0.88).map(|p| 69.0 + 12.0 * (p.0 / 440.0).log2())
-            };
-            let pitch = look(0.25).zip(look(0.5)).filter(|(a, b)| (a - b).abs() < 0.6).map(|(a, b)| (a + b) / 2.0);
-            Slice { level: rms(&x[s..e]), attack: (rms(&x[s..(s + w).min(e)]) + 1e-5) / (rms(&x[s.saturating_sub(w)..s]) + 1e-5), pitch }
+            // past the consonant or the pick, in the body of the note: most looks have to agree
+            let looks: Vec<f32> = (1..=8)
+                .filter_map(|i| {
+                    let a = s + (e - s) * i / 10;
+                    let low: Vec<f32> = x[a..(a + 1024 * k).min(x.len())].chunks(k).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
+                    if low.len() < 1024 || rms(&low) < 0.004 {
+                        return None;
+                    }
+                    crate::live::yin(&low, sr / k as f32, 70.0, 1100.0).filter(|p| p.1 > 0.8).map(|p| 69.0 + 12.0 * (p.0 / 440.0).log2())
+                })
+                .collect();
+            let mut sorted = looks.clone();
+            sorted.sort_by(f32::total_cmp);
+            let pitch = sorted.get(looks.len() / 2).copied().filter(|m| looks.iter().filter(|p| (**p - m).abs() < 0.7).count() >= 4);
+            let long = starts.get(i + 1).copied().unwrap_or(x.len()).saturating_sub(s) as f32 / x.len().max(1) as f32 * beats;
+            Slice { level: rms(&x[s..e]), attack: (rms(&x[s..(s + w).min(e)]) + 1e-5) / (rms(&x[s.saturating_sub(w)..s]) + 1e-5), pitch, beats: long }
         })
         .collect();
     let drums = kind_of(name) == Some('p');
-    Heard { slices, key: if drums { None } else { key_in(name).or_else(|| key_of(x, sr)) } }
+    Heard { slices, key: if drums { None } else { key_in(name).or_else(|| key_of(x, sr)) }, db: Some(crate::ears::loudness(x, sr)) }
 }
 
 /// `hear` for the file Live has loaded, kept so a song asks once.
-pub fn listen(name: &str, path: &str, starts: &[usize]) -> anyhow::Result<Heard> {
+pub fn listen(name: &str, path: &str, starts: &[usize], beats: f32) -> anyhow::Result<Heard> {
     static SEEN: std::sync::Mutex<BTreeMap<(String, usize), Heard>> = std::sync::Mutex::new(BTreeMap::new());
     let key = (path.to_string(), starts.len());
     if let Some(h) = SEEN.lock().unwrap().get(&key) {
         return Ok(h.clone());
     }
     let (x, sr) = crate::breaks::read_audio(std::path::Path::new(path))?;
-    let h = hear(name, &x, sr, starts);
+    let h = hear(name, &x, sr, starts, beats);
     SEEN.lock().unwrap().insert(key, h.clone());
     Ok(h)
 }
@@ -432,7 +508,7 @@ pub fn pick(h: &Heard, seed: u64) -> [usize; 12] {
     let top = (0..n).map(|i| s(i).level).fold(1e-6, f32::max);
     let mut r = Rand(seed ^ 0x6368_6f70);
     // a run is as good as its quietest part, better with a clear start and a clear pitch
-    let worth = |i: usize| (0..4).map(|k| s(i + k).level / top).fold(1.0f32, f32::min) + 0.25 * (s(i).attack.ln().clamp(0.0, 2.0)) + 0.1 * (0..4).filter(|k| s(i + k).pitch.is_some()).count() as f32;
+    let worth = |i: usize| (0..4).map(|k| s(i + k).level / top).fold(1.0f32, f32::min) + 0.25 * (s(i).attack.ln().clamp(0.0, 2.0)) + 0.25 * (0..4).filter(|k| s(i + k).pitch.is_some()).count() as f32;
     let mut runs: Vec<usize> = (0..n.saturating_sub(3).max(1)).collect();
     runs.sort_by(|a, b| worth(*b).total_cmp(&worth(*a)));
     // from the better third, so another flip finds another part of the sample
@@ -441,7 +517,8 @@ pub fn pick(h: &Heard, seed: u64) -> [usize; 12] {
     let far: Vec<usize> = runs[..good].iter().copied().filter(|x| x.abs_diff(a) >= 4).collect();
     let b = if far.is_empty() { runs.iter().copied().find(|x| x.abs_diff(a) >= 4).unwrap_or(a) } else { r.pick(&far) };
     let mut hits: Vec<usize> = (0..n).filter(|i| !(a..a + 4).contains(i) && !(b..b + 4).contains(i)).collect();
-    hits.sort_by(|x, y| (s(*y).level * s(*y).attack.min(4.0)).total_cmp(&(s(*x).level * s(*x).attack.min(4.0))));
+    let hit = |i: usize| s(i).level * s(i).attack.min(4.0) * if s(i).pitch.is_some() { 2.0 } else { 1.0 };
+    hits.sort_by(|x, y| hit(*y).total_cmp(&hit(*x)));
     hits.truncate(8);
     let mut out = [0; 12];
     for i in 0..4 {
@@ -486,7 +563,13 @@ pub fn tune(notes: &[Note], h: &Heard, chops: &[usize; 12], spec: &Spec, chord: 
                 Some(p) if !pcs.is_empty() => {
                     let p = p.round() as i32;
                     let on = |q: i32| pcs.contains(&(q.rem_euclid(12) as u8));
-                    let mut q = (0..=6).flat_map(|d| [p + base - d, p + base + d]).find(|q| on(*q)).unwrap_or(p + base);
+                    // the tune that was sung, in this key: only a note that is held or on the beat
+                    // moves to the chord, and no further than a tone
+                    let scale: Vec<i32> = spec.scale().iter().map(|x| (*x as i32 + spec.root as i32) % 12).collect();
+                    let sung = p + base;
+                    let near = |ok: &dyn Fn(i32) -> bool, far: i32| (0..=far).flat_map(|d| [sung - d, sung + d]).find(|q| ok(*q));
+                    let held = climb > 0 || n.dur >= 0.45 || n.start.fract() < 0.05;
+                    let mut q = near(&on, if climb > 0 || home.is_none() { 6 } else if held { 2 } else { 0 }).or_else(|| near(&|q| scale.contains(&q.rem_euclid(12)), 2)).unwrap_or(sung);
                     for _ in 0..climb {
                         q = (q + 1..=q + 12).find(|x| on(*x)).unwrap_or(q);
                     }
@@ -506,7 +589,9 @@ pub fn tune(notes: &[Note], h: &Heard, chops: &[usize; 12], spec: &Spec, chord: 
             if moves.last().is_none_or(|m| m.1 != shift) {
                 moves.push((n.start, shift));
             }
-            Note { pitch: 36 + slice.min(91) as u8, ..*n }
+            // it ends with its syllable, not in the middle of the next
+            let long = h.slices.get(slice).map(|s| s.beats).filter(|b| *b > 0.05).unwrap_or(n.dur);
+            Note { pitch: 36 + slice.min(91) as u8, dur: n.dur.min(long), ..*n }
         })
         .collect();
     if let Some(m) = moves.first_mut() {

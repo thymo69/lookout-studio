@@ -429,14 +429,19 @@ Rules, no model, like the rest.
 - **Drop tricks** (touches): fake drop, stripped drop, half-time switch, bass and chords trading places,
   gated chords, bass switch-up, octave dive, triplet fill.
 - **Sample flipping**: a loop from Live's library (or yours: "flip my choir recording", if it's in Live's
-  User Library) goes on its own `Lookout sample` track, cut in eighths by Simpler. Lookout listens to
-  the slices, takes two runs of four and four strong hits, and plays them as a hook: chopped, in
+  User Library) goes on its own `Lookout sample` track. Lookout finds where the syllables and
+  notes start (also in a voice that never stops) and has Simpler cut there, listens to the pieces, takes two runs of four and four strong hits, and plays them as a hook: chopped, in
   phrases, gated, stuttered, as an instrument, or as replies. The verse only hears answers, the build
   speeds up on one chop, the drop gets all of it. A slice with one clear pitch is tuned to the chord
   under it by automating Simpler's Transpose; the rest move with the sample's key, read from the
   file's name or heard. Without a name and without a sure key, they stay at their own pitch.
   "flip a vocal sample", "flip it again", "reverse the sample", "pitch the sample up", "gate the sample",
   "another sample", "no sample". Compressed AIFF-C loops can't be listened to.
+- **Sub**: a club bass whose sound has no bottom gets a sine under it on its own `Lookout sub` track. In a
+  dance song it only plays in the drops, and the sections around them are played softer.
+- **Levels**: Live's sounds are up to 30 dB apart, so each is brought to its part's level with the gain of
+  its Channel EQ, from what `sounds.json` measured (loops: from the file). The faders stay yours.
+- **Swing** in club music delays the 16ths between the offbeats, never the offbeats.
 - `/live/simpler/slice` takes two more arguments (warp mode, backwards), so the AbletonOSC addition has to
   be the current one for reversed samples.
 

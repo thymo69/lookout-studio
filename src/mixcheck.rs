@@ -211,7 +211,11 @@ pub fn fixes(h: &Heard, muted: &[String]) -> Vec<(String, f32, String)> {
         if reference < 0.05 || p == "drums" || p == "break" && level("drums").is_none() {
             continue;
         }
+        // a break beside a kit is a texture behind it, or its equal (jungle): both are fine
         let ratio = l / reference / target(p);
+        if p == "break" && (0.3..1.3).contains(&ratio) {
+            continue;
+        }
         if ratio < 0.5 {
             out.push((p.clone(), 0.08, format!("buried ({:.0}% of where it should sit)", ratio * 100.0)));
         } else if ratio < 0.75 {
@@ -492,6 +496,27 @@ pub fn low_end(heard: &[PartHeard]) -> Vec<(String, f32, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `OUT=take.wav SECS=8 DEVICE=Speakers cargo test records_the_output -- --ignored`: what an
+    /// output plays, as a file to measure.
+    #[test]
+    fn a_quiet_break_behind_the_kit_is_left_alone() {
+        let l = |v: &[(&str, f32)]| Heard { levels: v.iter().map(|x| (x.0.to_string(), x.1)).collect(), peak: 0.8, ..Default::default() };
+        assert!(fixes(&l(&[("drums", 0.6), ("break", 0.3), ("bass", 0.5)]), &[]).is_empty());
+        assert_eq!(fixes(&l(&[("drums", 0.6), ("break", 0.9), ("bass", 0.75)]), &[]).len(), 0);
+        assert!(fixes(&l(&[("drums", 0.6), ("break", 0.1), ("bass", 0.5)]), &[])[0].1 > 0.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn records_the_output() {
+        let get = |k: &str, or: &str| std::env::var(k).unwrap_or_else(|_| or.into());
+        let (x, sr) = record(&get("DEVICE", "default"), get("SECS", "8").parse().unwrap(), || true).unwrap();
+        let spec = hound::WavSpec { channels: 1, sample_rate: sr as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut w = hound::WavWriter::create(get("OUT", "take.wav"), spec).unwrap();
+        x.iter().for_each(|v| w.write_sample(*v).unwrap());
+        w.finalize().unwrap();
+    }
 
     fn tone(sr: f32, secs: f32, f: impl Fn(f32) -> f32) -> Vec<f32> {
         (0..(sr * secs) as usize).map(|i| f(i as f32 / sr)).collect()

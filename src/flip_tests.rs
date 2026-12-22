@@ -43,10 +43,12 @@ fn a_flip_is_a_hook_that_comes_back() {
             s.bars = 16;
             let v = play(&s, "drop");
             let bar = |a: f32| v.iter().filter(|n| n.start >= a - 0.01 && n.start < a + 7.9).map(|n| (n.pitch, ((n.start - a) * 8.0).round() as i32)).collect::<Vec<_>>();
-            assert_eq!(bar(0.0), bar(8.0), "{}: the hook repeats", WAYS[way as usize].name);
+            // (the second time it stops short, to leave a hole)
+            let open = |v: Vec<(u8, i32)>| v.into_iter().filter(|x| x.1 < 52).collect::<Vec<_>>();
+            assert_eq!(open(bar(0.0)), open(bar(8.0)), "{}: the hook repeats", WAYS[way as usize].name);
             assert!(bar(0.0).len() >= 4, "{}", WAYS[way as usize].name);
             assert!(v.windows(2).all(|w| w[0].start + w[0].dur <= w[1].start + 0.01), "one chop at a time");
-            assert!(v.iter().all(|n| n.start + n.dur <= 64.01 && n.dur <= 0.51));
+            assert!(v.iter().all(|n| n.start + n.dur <= 64.01 && n.dur <= 1.01));
             // the verse only answers, so the drop has more of it
             assert!(play(&s, "verse").len() < v.len());
             assert!(!play(&s, "verse").iter().any(|n| n.start < 7.9));
@@ -58,7 +60,7 @@ fn a_flip_is_a_hook_that_comes_back() {
 fn chops_land_on_the_chord() {
     let s = take("flip a vocal sample", Style::House, 3);
     // sixteen slices singing C sharp, in C sharp minor
-    let h = Heard { slices: vec![Slice { level: 0.2, attack: 3.0, pitch: Some(61.0) }; 16], key: Some((1, Some(true))) };
+    let h = Heard { slices: vec![Slice { level: 0.2, attack: 3.0, pitch: Some(61.0), beats: 0.0 }; 16], key: Some((1, Some(true))), db: None };
     let chops = pick(&h, 1);
     assert!(chops.iter().all(|c| *c < 16));
     let chord = |_: f32| vec![9u8, 0, 4];
@@ -70,7 +72,7 @@ fn chops_land_on_the_chord() {
     assert_eq!(moves[0].0, 0.0);
     assert!(moves.iter().all(|m| m.1.abs() <= 14), "{moves:?}");
     // drums keep their own pitch
-    let d = Heard { slices: vec![Slice { level: 0.2, attack: 3.0, pitch: None }; 16], key: None };
+    let d = Heard { slices: vec![Slice { level: 0.2, attack: 3.0, pitch: None, beats: 0.0 }; 16], key: None, db: None };
     let flat: Vec<Note> = notes.iter().map(|n| Note { pitch: 36 + (n.pitch - 36) % 12, ..*n }).collect();
     let mut s = s;
     s.roll.as_mut().unwrap().repitch = 0;
@@ -79,16 +81,16 @@ fn chops_land_on_the_chord() {
 
 #[test]
 fn a_run_starts_where_something_happens() {
-    let mut slices = vec![Slice { level: 0.001, attack: 1.0, pitch: None }; 40];
+    let mut slices = vec![Slice { level: 0.001, attack: 1.0, pitch: None, beats: 0.0 }; 40];
     for i in [10, 11, 12, 13, 24, 25, 26, 27, 28] {
-        slices[i] = Slice { level: 0.3, attack: 4.0, pitch: Some(60.0) };
+        slices[i] = Slice { level: 0.3, attack: 4.0, pitch: Some(60.0), beats: 0.0 };
     }
     for seed in 0..30 {
-        let p = pick(&Heard { slices: slices.clone(), key: None }, seed);
+        let p = pick(&Heard { slices: slices.clone(), key: None, db: None }, seed);
         assert_eq!([p[1] - p[0], p[2] - p[0], p[3] - p[0]], [1, 2, 3]);
     }
     // one slice, or none, still gives twelve that exist
-    assert_eq!(pick(&Heard { slices: vec![Slice::default()], key: None }, 1), [0; 12]);
+    assert_eq!(pick(&Heard { slices: vec![Slice::default()], key: None, db: None }, 1), [0; 12]);
     assert_eq!(pick(&Heard::default(), 1), [0; 12]);
 }
 
@@ -176,6 +178,36 @@ fn bass_genres_go_by_their_own_names() {
     assert_ne!(crate::producer::parse_request("a riddim for a dancehall singer").style, Style::Trap);
 }
 
+#[test]
+fn it_cuts_where_the_notes_change() {
+    // one unbroken voice that changes note at 0.5, 0.9 and 1.6 s
+    let sr = 44100.0f32;
+    let mut phase = 0.0f32;
+    let x: Vec<f32> = (0..(sr * 2.4) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            phase += if t < 0.5 { 220.0 } else if t < 0.9 { 293.7 } else if t < 1.6 { 246.9 } else { 329.6 } / sr;
+            (1..6).map(|h| (phase * h as f32 * 6.2832).sin() / h as f32).sum::<f32>() * 0.2
+        })
+        .collect();
+    let got = onsets(&x, sr);
+    for want in [0.5f32, 0.9, 1.6] {
+        assert!(got.iter().any(|g| (*g as f32 / sr - want).abs() < 0.05), "{want}: {got:?}");
+    }
+    assert!(got.len() <= 5, "{got:?}");
+}
+
+#[test]
+fn a_vocal_sample_is_not_always_the_same_one() {
+    let sky = crate::sky::now();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for _ in 0..60 {
+        let s = crate::studio::compose("make a uk garage beat with a vocal sample, 8 bars", false, &sky, &[]).spec;
+        *seen.entry(sample(&s).unwrap().to_string()).or_default() += 1;
+    }
+    assert!(seen.len() >= 7 && seen.values().all(|n| *n <= 20), "{seen:?}");
+}
+
 /// How well the listening names the keys that Live's own loops are labelled with.
 #[test]
 #[ignore]
@@ -193,7 +225,7 @@ fn hears_the_loops() {
         let step = (sr * 30.0 / bpm) as usize;
         let starts: Vec<usize> = (0..x.len() / step).map(|i| i * step).collect();
         let t = std::time::Instant::now();
-        let h = hear("?", &x, sr, &starts);
+        let h = hear("?", &x, sr, &starts, 8.0);
         let took = t.elapsed().as_millis();
         let clear = h.slices.iter().filter(|s| s.pitch.is_some()).count();
         let want = key_in(&name);

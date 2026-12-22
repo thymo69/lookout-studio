@@ -306,6 +306,15 @@ fn fit(name: &str, fam: Family, t: Traits, part: &str, a: &Ask, real_genre: bool
             s -= 6.0;
         }
     }
+    // a dance floor with no kick is no dance floor
+    if part == "drums" && matches!(a.style, House | DarkTechno | Ebm) && ["505 Core Kit", "606 Core Kit", "Halfstep Kit"].contains(&name) {
+        s -= 8.0;
+    }
+    // a sound that takes its time is gone before a short note lets it be heard
+    let slow = a.ears.heard.get(name).map(|p| p.attack).unwrap_or(0.0);
+    if part == "chords" && a.stabs && slow > 100.0 || (part == "bass" || part == "lead") && slow > 200.0 {
+        s -= 5.0;
+    }
     if a.used.iter().any(|u| u.eq_ignore_ascii_case(name)) {
         s -= 3.0;
     }

@@ -175,7 +175,8 @@ pub fn curve(role: Role, kind: &str, part: &str, beats: f32, at: f32, seed: u64)
 /// `/live/clip/automate`, and what it moves ("filter cutoff (bright)").
 pub fn moves(knobs: &[Knob], track: usize, slot: usize, part: &str, kind: &str, beats: f32, seed: u64) -> Vec<(Vec<Arg>, String)> {
     let mut out = Vec::new();
-    for k in knobs {
+    // a sub stays put: any movement down there is a hole in the floor
+    for k in knobs.iter().filter(|_| part != "sub") {
         let pts = curve(k.role, kind, part, beats, k.at, seed ^ (k.param as u64 * 131));
         if pts.len() < 2 {
             continue;

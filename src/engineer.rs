@@ -65,6 +65,9 @@ pub fn plan(style: Style, part: &str) -> Strip {
         // the tune a little forward, where the ear is keenest
         _ => Strip { cut: true, low: -4.0, mid: 1.5, mid_hz: 2500.0, ..flat },
     };
+    if part == "sub" {
+        return Strip { mono: true, high: -15.0, ..flat };
+    }
     match (style, part) {
         // old tape and vinyl have no top
         (Lofi, _) => s.high -= 4.0,
@@ -84,6 +87,10 @@ pub fn plan(style: Style, part: &str) -> Strip {
 /// The strip with what has been asked for on top.
 pub fn strip(sess: &Session, part: &str) -> Strip {
     let mut s = plan(sess.spec.style, part);
+    // with a sub under it the bass sound leaves the bottom alone
+    if part == "bass" && producer::sub_under(&sess.spec, sess.sounds.get("bass").map(|x| x.as_str())) {
+        s.low = -4.0;
+    }
     let d = sess.desk.get(part).copied().unwrap_or([0.0; 4]);
     s.low = (s.low + d[0]).clamp(-15.0, 9.0);
     s.mid = (s.mid + d[1]).clamp(-12.0, 9.0);
@@ -105,6 +112,36 @@ fn parts(sess: &Session) -> Vec<&'static str> {
 
 fn wants_width(part: &str) -> bool {
     part == "bass" || part == "chords"
+}
+
+/// Gain staging: Live's sounds are up to 30 dB apart, so each comes to its part's level before the
+/// fader. How loud a part's sound should be at the source, in dB.
+pub fn level(style: Style, part: &str) -> f32 {
+    match part {
+        "drums" => -12.0,
+        "bass" => -11.0,
+        "sub" => -11.0,
+        "chords" => -12.0,
+        "sample" => -8.0,
+        // the break is the drums in jungle, a texture behind them elsewhere
+        "break" => match style {
+            Style::Jungle => -14.0,
+            Style::HipHop | Style::Lofi | Style::Trap => -18.0,
+            _ => -20.0,
+        },
+        _ => -14.0,
+    }
+}
+
+/// Bring a part to its level with the gain of its Channel EQ (12 dB either way).
+pub fn stage(d: &Daw, style: Style, part: &str, track: usize, devs: &[String], db: f32) {
+    if let Some(i) = devs.iter().position(|x| x.eq_ignore_ascii_case(EQ)).filter(|_| db > -80.0) {
+        let _ = d.send("/live/device/set/parameter/value", &[Arg::Int(track as i32), Arg::Int(i as i32), Arg::Int(6), Arg::Float(gain_knob(level(style, part) - db))]);
+    }
+}
+
+fn gain_knob(db: f32) -> f32 {
+    (0.5 + db / 24.0).clamp(0.0, 1.0)
 }
 
 /// Channel EQ's knobs for a strip: (parameter, 0..1).
@@ -369,7 +406,7 @@ pub fn play(spec: &Spec, kind: &str, parts: &mut [Part]) {
                     let hits: Vec<f32> = n.iter().filter(|x| x.pitch == SNARE && x.vel > 70).map(|x| x.start).collect();
                     for h in hits {
                         for off in [-0.25, 0.75] {
-                            let at = h + off;
+                            let at = h + off + crate::theory::late(spec, h + off);
                             if at > 0.0 && at < beats - 0.1 && r.chance(60) && !n.iter().any(|x| x.pitch == SNARE && (x.start - at).abs() < 0.12) {
                                 n.push(Note { pitch: SNARE, start: at, dur: 0.1, vel: 24 + r.below(14) as u8 });
                             }

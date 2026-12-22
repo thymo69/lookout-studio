@@ -109,6 +109,14 @@ fn frames(x: &[f32], sr: f32) -> Vec<f32> {
     x.chunks(hop.max(1)).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect()
 }
 
+/// How loud a recording's strong moments are, in dB (the measure `Profile::db` uses, without the
+/// one freak peak).
+pub fn loudness(x: &[f32], sr: f32) -> f32 {
+    let mut env = frames(x, sr);
+    env.sort_by(f32::total_cmp);
+    20.0 * env.get(env.len() * 95 / 100).copied().unwrap_or(0.0).max(1e-5).log10()
+}
+
 /// Measure a recording of one key (a C) held for `held` seconds.
 pub fn measure(x: &[f32], sr: f32, held: f32) -> Profile {
     let env = frames(x, sr);
@@ -190,7 +198,8 @@ impl Ears {
     pub fn judge(&self, part: &str, name: &str, fam: Family, named: crate::palette::Traits) -> Option<crate::palette::Traits> {
         let Some(p) = self.heard.get(name) else { return Some(named) };
         // a chord stab is for the chords, where it gets one key; never a bass or a tune
-        if p.silent() || p.gaps || p.chord && !(part == "chords" && name.contains("Stab")) {
+        // (one this quiet can't be brought up to the others)
+        if p.silent() || p.db < -32.0 || p.gaps || p.chord && !(part == "chords" && name.contains("Stab")) {
             return None;
         }
         let mut t = named;

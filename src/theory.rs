@@ -382,6 +382,24 @@ pub fn beat(spec: &Spec) -> Option<Beat> {
     Some(Beat { kick: g.kick.to_vec(), snare: g.snare.to_vec(), ghost: g.ghost.to_vec(), hat: g.hat.to_vec(), open: g.open.to_vec() })
 }
 
+/// How late the swing puts a hit at beat `t`. Club music swings its 16ths and leaves the offbeats
+/// where they are; lofi and the older styles swing the 8ths.
+pub fn late(spec: &Spec, t: f32) -> f32 {
+    let swing = match (&spec.roll, spec.style) {
+        (Some(r), _) => r.swing,
+        (None, Style::Lofi) => 0.09,
+        (None, Style::HipHop) => 0.06,
+        _ => 0.0,
+    };
+    let k = t * if club(spec.style) || matches!(spec.style, Style::Jungle | Style::Trap) { 4.0 } else { 2.0 };
+    if (k - k.round()).abs() < 1e-2 && k.round() as i64 % 2 == 1 { swing } else { 0.0 }
+}
+
+/// Four-on-the-floor dance music.
+pub fn club(style: Style) -> bool {
+    matches!(style, Style::House | Style::DarkTechno | Style::Ebm | Style::Industrial)
+}
+
 /// Wabi-sabi on the finished parts: time drifts and sits back, no two notes are struck alike,
 /// some are missing, and every eighth bar the drums let go before the end.
 pub fn weather(parts: &mut [Part], spec: &Spec) {
@@ -648,6 +666,8 @@ pub fn more_sounds(style: Style, part: &str) -> &'static [&'static str] {
         (Industrial | Darkwave, "bass") => &["Dark Bass", "Basic Reese Bass", "Drive Bass", "Caustic Bass", "Body Bass"],
         (Industrial | Darkwave | Jungle | WitchHouse, "chords") => &["Dark Corner Pad", "Dark Poly Pad", "Hallowed Pad", "Mourning Stories Pad", "Frozen Rings Pad", "M Tron Strings"],
         (Industrial | Darkwave | Jungle | WitchHouse, _) => &["Sunken Bells", "Tech Lead", "Basic Retro Lead", "Glass Pluck"],
+        // the ones whose kick has weight, measured in Live
+        (House | DarkTechno | Ebm, "drums") => &["909 Core Kit", "Garage Kit", "AG Techno Kit", "Street Mind Kit", "BNYX Boot Kit", "Rushmore Kit", "Loaded Kit", "Four AM Kit", "Strutter Kit", "Chicago Kit", "Fabrik Kit"],
         (_, "drums") => &["909 Core Kit", "707 Core Kit", "606 Core Kit", "505 Core Kit", "Chicago Kit", "DMX Core Kit", "Four AM Kit"],
         (_, "bass") => &["Analog Bass", "Basic Saw Bass", "Basic FM House Bass", "FM Pluck Bass", "Basic Jupo Bass", "Basic Analog Bass"],
         (_, "chords") => &["House Stab", "String Machine", "After Glow Pad", "Awakening Pad", "Stadium Pluck"],
