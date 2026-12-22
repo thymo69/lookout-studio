@@ -245,8 +245,19 @@ pub fn stop() {
 
 const EARS_TRACK: &str = "Lookout ears";
 
+/// The output Live was last heard on, when that isn't the Windows default.
+static HEARD_ON: Mutex<Option<String>> = Mutex::new(None);
+
+/// The output Live plays to: the one named in LOOKOUT_DAW_OUT, the one it was heard on, or the
+/// Windows default.
 pub fn device() -> String {
-    std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into())
+    std::env::var("LOOKOUT_DAW_OUT").ok().or_else(|| HEARD_ON.lock().unwrap().clone()).unwrap_or_else(|| "default".into())
+}
+
+/// Every audio output by name.
+fn outputs() -> Vec<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    cpal::default_host().output_devices().map(|v| v.filter_map(|d| d.description().ok().map(|x| x.name().to_string())).collect()).unwrap_or_default()
 }
 
 /// Play and measure up to `limit` sounds not measured yet, on a track made for it and removed
@@ -301,20 +312,40 @@ pub fn audition(limit: usize, say: &dyn Fn(String)) -> anyhow::Result<String> {
                 continue; // Live gave the nearest name: not this sound
             }
             std::thread::sleep(Duration::from_millis(250));
-            let mut fired = false;
-            let (x, sr) = crate::mixcheck::record(&device(), 1.8, || {
-                if !fired {
-                    let _ = d.send("/live/clip/fire", &[t.clone(), Arg::Int(0)]);
-                    fired = true;
+            let play = |on: &str| -> anyhow::Result<(Vec<f32>, f32)> {
+                let mut fired = false;
+                let got = crate::mixcheck::record(on, 1.8, || {
+                    if !fired {
+                        let _ = d.send("/live/clip/fire", &[t.clone(), Arg::Int(0)]);
+                        fired = true;
+                    }
+                    true
+                });
+                d.send("/live/song/stop_playing", &[])?;
+                got
+            };
+            let quiet_take = |x: &[f32]| x.iter().all(|v| v.abs() < 1e-3);
+            let (mut x, mut sr) = play(&device())?;
+            // nothing yet, twice: Live may be playing to another output than Windows' own
+            if done == quiet.len() && quiet.len() == 1 && quiet_take(&x) && std::env::var_os("LOOKOUT_DAW_OUT").is_none() {
+                for o in outputs() {
+                    if let Ok(got) = play(&o).map_err(|_| ()) {
+                        if !quiet_take(&got.0) {
+                            say(format!("Live is playing to {o}: listening there"));
+                            *HEARD_ON.lock().unwrap() = Some(o);
+                            (x, sr) = got;
+                            // the first one wasn't silent, it was missed: next time
+                            quiet.clear();
+                            break;
+                        }
+                    }
                 }
-                true
-            })?;
-            d.send("/live/song/stop_playing", &[])?;
+            }
             let p = if kind == 0 { measure_kit(&x, sr) } else { measure(&x, sr, 1.0) };
             if p.silent() {
                 quiet.push(name);
                 // one silent sound is a fact about it; several in a row, about the speakers
-                anyhow::ensure!(quiet.len() < 5, "heard nothing five times running: is Live playing to \"{}\"? (Live's Settings → Audio)", device());
+                anyhow::ensure!(quiet.len() < 5, "heard nothing five times running, on any output: is Live's sound on? (Live's Settings → Audio)");
             } else {
                 silent += quiet.len();
                 for q in quiet.drain(..) {

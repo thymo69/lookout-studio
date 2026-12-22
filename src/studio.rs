@@ -421,7 +421,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         Intent::Check { fix, parts } => {
             let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
             say("listening to the mix…".into());
-            let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
+            let device = crate::ears::device();
             crate::mixcheck::check(&mut sess, &device, 0.0, fix, 2, parts)
         }
         Intent::Recreate(src, style, bars) => recreate::run_loop(src, style, bars, say),
