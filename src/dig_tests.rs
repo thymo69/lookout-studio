@@ -28,7 +28,7 @@ fn library(tag: &str) -> Vec<Item> {
         add("Jungle", name, "drumloop", "jungle", 8.0 * 60.0 / bpm, 200.0, &|i| (i.beats, i.grid) = (Some(8.0), 0.9));
     }
     add("Jungle", "Tone", "stab", "jungle", 0.5, 440.0, &|i| i.pitch = Some(69.0));
-    add("Jungle", "Chord", "stab", "jungle", 0.5, 440.0, &|i| i.key = Some((9, Some(true))));
+    add("Jungle", "Chord", "stab", "jungle", 0.5, 440.0, &|i| (i.key, i.triad) = (Some((9, Some(true))), 0.9));
     out
 }
 
@@ -105,6 +105,21 @@ fn takes_use_them_unless_told_not_to() {
     assert!((15..40).contains(&used("jungle at 165")));
     assert_eq!(used("jungle at 165 with my breaks"), 40);
     assert_eq!(used("jungle at 165, stock sounds"), 0);
+}
+
+#[test]
+fn stock_sounds_go_where_they_are_asked() {
+    let left = |words: &str| {
+        let mut s = Session::new(parse_request("jungle"), 0);
+        for p in ["drums", "bass", "sample"] {
+            s.sounds.insert(p.into(), "mine:Thing x1a2b3c4d".into());
+        }
+        direct(&mut s, words);
+        s.sounds.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(left("stock sounds on the drums"), ["bass", "sample"]);
+    assert!(left("back to stock sounds").is_empty());
+    assert!(left("none of my samples, please").is_empty());
 }
 
 #[test]

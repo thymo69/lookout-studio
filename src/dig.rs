@@ -268,10 +268,10 @@ fn pick_from(items: &[Item], spec: &Spec, part: &str, voices: &[char], used: &[S
             }))
         }).collect(),
         // one clear note, held long enough to play
-        "lead" => items.iter().filter(|i| (samples::usable(i) && ["stab", "keys"].contains(&i.kind.as_str()) || i.tags.iter().any(|t| t == "chip")) && (0.12..4.0).contains(&i.secs) && i.pitch.is_some_and(|p| (46.0..80.0).contains(&p)) && !samples::is_loop(&i.kind)).map(|i| (i, suits(&i.tags, w))).collect(),
+        "lead" => items.iter().filter(|i| (samples::usable(i) && ["stab", "keys"].contains(&i.kind.as_str()) || i.tags.iter().any(|t| t == "chip")) && (0.12..4.0).contains(&i.secs) && i.triad <= 0.7 && i.pitch.is_some_and(|p| (46.0..80.0).contains(&p)) && !samples::is_loop(&i.kind)).map(|i| (i, suits(&i.tags, w))).collect(),
         "bass" => good.filter(|i| i.kind == "bass" && (0.3..5.0).contains(&i.secs) && i.grid < 0.5 && i.pitch.is_some_and(|p| (23.0..52.0).contains(&p))).map(|i| (i, suits(&i.tags, w))).collect(),
         // a chord in one hit: its colour has to be the song's
-        "chords" => good.filter(|i| i.kind == "stab" && (0.15..1.6).contains(&i.secs) && i.pitch.is_none() && i.key.is_some_and(|k| k.1 == Some(spec.minor))).map(|i| (i, suits(&i.tags, w))).collect(),
+        "chords" => good.filter(|i| i.kind == "stab" && (0.15..1.6).contains(&i.secs) && i.triad > 0.7 && i.key.is_some_and(|k| k.1 == Some(spec.minor))).map(|i| (i, suits(&i.tags, w))).collect(),
         _ => Vec::new(),
     };
     let i = draw(v, used, r)?;
@@ -409,7 +409,9 @@ pub fn direct(sess: &mut Session, request: &str) -> Vec<String> {
     let ask = has(&t, &["use", "with", "from", "play", "put", "add", "switch", "try", "swap", "another", "different", "new", "instead", "other", "more"]) && !has(&t, &["louder", "quieter", "reverb", "darker", "brighter"]);
     if has(&t, OFF) && !t.contains(" no samples ") {
         let mut did = Vec::new();
-        for p in PARTS {
+        // "stock sounds on the drums": only those
+        let named = crate::producer::parts_in(&OFF.iter().fold(t.clone(), |t, w| t.replace(w, " ")));
+        for p in PARTS.iter().copied().filter(|p| named.is_empty() || named.contains(p)) {
             if theirs(sess, p).starts_with("mine:") {
                 sess.sounds.remove(p);
                 if let Some(r) = sess.spec.roll.as_mut() {
@@ -635,24 +637,26 @@ pub fn ready(d: &Daw, track: usize, part: &str, name: &str) -> anyhow::Result<()
     } else {
         (0, item.map(tuning).unwrap_or(0.0), Vec::new())
     };
-    let n = own(d, track, at, mode, cents, &starts)?.len();
+    // a new Simpler is 12 dB down. Loops are balanced for that; single hits come up to full
+    let volume = if mode == 2 && !name.starts_with("Kit ") { -12.0 } else { 0.0 };
+    let n = own(d, track, at, mode, cents, volume, &starts)?.len();
     anyhow::ensure!(n == starts.len() || mode != 2, "Live cut {} in {n} pieces, not {}", plain(name), starts.len());
     Ok(())
 }
 
 /// How far key 60 is from middle C with this sample, in cents.
 fn tuning(i: &Item) -> f32 {
-    match (i.pitch, i.key) {
+    match (i.pitch.filter(|_| i.triad <= 0.7), i.key) {
         (Some(p), _) => (60.0 - p) * 100.0,
         (None, Some((k, _))) => if k > 6 { (12 - k) as f32 * 100.0 } else { k as f32 * -100.0 },
         _ => 0.0,
     }
 }
 
-/// `/live/simpler/own`: unwarped, in this mode, tuned, cut here. Returns where the slices are.
-pub fn own(d: &Daw, track: usize, device: usize, mode: i32, cents: f32, starts: &[usize]) -> anyhow::Result<Vec<usize>> {
+/// `/live/simpler/own`: unwarped, in this mode, tuned, this loud (dB), cut here. Returns where the slices are.
+pub fn own(d: &Daw, track: usize, device: usize, mode: i32, cents: f32, volume: f32, starts: &[usize]) -> anyhow::Result<Vec<usize>> {
     let semis = (cents / 100.0).round();
-    let mut a = vec![Arg::Int(track as i32), Arg::Int(device as i32), Arg::Int(mode), Arg::Float(semis), Arg::Float(cents - semis * 100.0)];
+    let mut a = vec![Arg::Int(track as i32), Arg::Int(device as i32), Arg::Int(mode), Arg::Float(semis), Arg::Float(cents - semis * 100.0), Arg::Float(volume)];
     // the first slice is always there
     a.extend(starts.iter().skip(1).map(|s| Arg::Int(*s as i32)));
     let v = d.query_for("/live/simpler/own", &a, Duration::from_secs(8)).map_err(|e| anyhow::anyhow!("{e} (is AbletonOSC's Lookout addition up to date?)"))?;
@@ -664,7 +668,7 @@ pub fn load(d: &Daw, track: usize, name: &str) -> anyhow::Result<String> {
     stage(name)?;
     let until = std::time::Instant::now() + Duration::from_secs(12);
     loop {
-        match d.query_for("/live/browser/load", &[Arg::Int(track as i32), Arg::Str("user_library".into()), Arg::Str(name.into())], Duration::from_secs(8)) {
+        match d.query_for("/live/browser/load", &[Arg::Int(track as i32), Arg::Str("user_library".into()), Arg::Str(name.into()), Arg::Int(1)], Duration::from_secs(8)) {
             Ok(_) => return Ok(name.to_string()),
             Err(e) if std::time::Instant::now() > until => return Err(e),
             Err(_) => std::thread::sleep(Duration::from_millis(400)),
@@ -675,8 +679,10 @@ pub fn load(d: &Daw, track: usize, name: &str) -> anyhow::Result<String> {
 /// How loud the copy is, for the desk.
 pub fn level(name: &str) -> Option<f32> {
     id_in(name)?;
+    // what a normal velocity takes off
+    const TOUCH: f32 = 2.0;
     let (x, sr) = crate::breaks::read_audio(&stage(name).ok()?).ok()?;
-    Some(if name.starts_with("Kit ") { 20.0 * x.chunks((sr / 200.0) as usize).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).fold(1e-5, f32::max).log10() } else { crate::ears::loudness(&x, sr) })
+    Some(-TOUCH + if tempo_in(name).is_none() { 20.0 * x.chunks((sr / 200.0) as usize).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).fold(1e-5, f32::max).log10() } else { crate::ears::loudness(&x, sr) })
 }
 
 /// A hit that is a whole chord plays each chord as one key, its root: the sampler's way.

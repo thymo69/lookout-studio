@@ -427,11 +427,9 @@ pub fn key_in(name: &str) -> Option<(u8, Option<bool>)> {
     })
 }
 
-/// The key of some audio, from how much of each pitch class is in it. None when nothing fits well:
-/// a wrong key would put every chop out of tune.
-pub fn key_of(x: &[f32], sr: f32) -> Option<(u8, Option<bool>)> {
+/// How much of each pitch class is in some audio.
+pub fn chroma(x: &[f32], sr: f32, weigh: impl Fn(f32) -> f32) -> [f32; 12] {
     const N: usize = 8192;
-    const SURE: f32 = 0.6;
     let mut chroma = [0f32; 12];
     let step = (x.len() / 60).max(N);
     for f in (0..x.len().saturating_sub(N)).step_by(step) {
@@ -445,10 +443,18 @@ pub fn key_of(x: &[f32], sr: f32) -> Option<(u8, Option<bool>)> {
             }
             let hz = (i as f32 + 0.5 * (a - b) / (a - 2.0 * m + b)) * sr / N as f32;
             if (100.0..1600.0).contains(&hz) {
-                chroma[(69.0 + 12.0 * (hz / 440.0).log2()).round() as usize % 12] += m.sqrt();
+                chroma[(69.0 + 12.0 * (hz / 440.0).log2()).round() as usize % 12] += weigh(m);
             }
         }
     }
+    chroma
+}
+
+/// The key of some audio, from how much of each pitch class is in it. None when nothing fits well:
+/// a wrong key would put every chop out of tune.
+pub fn key_of(x: &[f32], sr: f32) -> Option<(u8, Option<bool>)> {
+    const SURE: f32 = 0.6;
+    let chroma = chroma(x, sr, f32::sqrt);
     let mean = chroma.iter().sum::<f32>() / 12.0;
     if mean <= 1e-6 {
         return None;

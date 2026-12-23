@@ -331,7 +331,7 @@ pub fn choose(part: &str, a: &Ask, known: &[&str], band: &[(&str, String)], r: &
     let mut all: Vec<(f32, &'static str)> = library()
         .iter()
         .filter_map(|&(n, f, t)| a.ears.judge(part, n, f, t).map(|t| (n, f, t)))
-        .map(|(n, f, t)| (fit(n, f, t, part, a, real_genre, &band) + a.taste.sound(part, n, f, t) + if known.contains(&n) { head } else { 0.0 } + r.unit() * 2.0, n))
+        .map(|(n, f, t)| (fit(n, f, t, part, a, real_genre, &band) + a.taste.sound(part, n, f, t) + if known.contains(&n) && (t.real || !real_genre) { head } else { 0.0 } + r.unit() * 2.0, n))
         .filter(|x| x.0 > f32::MIN / 2.0)
         .collect();
     all.sort_by(|x, y| y.0.total_cmp(&x.0));

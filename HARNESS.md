@@ -471,4 +471,5 @@ Put WAV or AIFF files in `Music/Lookout Samples` (or point `LOOKOUT_SAMPLES` at 
   "another kit", "swap the break for my night break", "back to stock sounds".
 - **Look around**: "what samples do I have", "find samples of rhodes", the MCP tool `samples`.
 - The copies Live plays are in `Samples/Lookout` of the User Library. Sets refer to them, so they stay.
-- `/live/simpler/own` (track, device, mode, semitones, cents, cuts...) is new in the AbletonOSC addition.
+- `/live/simpler/own` (track, device, mode, semitones, cents, volume, cuts...) is new in the AbletonOSC addition.
+- `/live/browser/load` takes a 1 after the name to put the sound in place of the instrument on the track (a sample would otherwise land inside a rack).

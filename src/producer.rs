@@ -1720,6 +1720,43 @@ pub fn set_fx(d: &Daw, track: usize, want: &[&str]) -> anyhow::Result<Vec<String
     fx_on(d, track, &devices(d, track), want)
 }
 
+/// How much of a reverb or delay to mix in, if this effect is one. Live's presets for them are
+/// made for return tracks: all echo and none of the sound itself.
+fn blend(effect: &str, part: &str) -> Option<f32> {
+    let l = effect.to_lowercase();
+    let room = ["room", "hall", "reverb"].iter().any(|w| l.contains(w));
+    if !room && !["ping", "slap", "echo", "delay"].iter().any(|w| l.contains(w)) {
+        return None;
+    }
+    Some(match part {
+        "drums" | "break" => 0.12,
+        "bass" => 0.08,
+        _ if room => 0.3,
+        _ => 0.25,
+    })
+}
+
+/// Bring back the dry sound of effects that came all wet.
+fn undrown(d: &Daw, track: usize, part: &str, devs: &[String]) {
+    for (i, dev) in devs.iter().enumerate() {
+        let Some(mix) = blend(dev, part).filter(|_| is_our_fx(dev)) else { continue };
+        let mut b = Batch::default();
+        for what in ["name", "value", "min", "max"] {
+            b.ask(&format!("/live/device/get/parameters/{what}"), vec![Arg::Int(track as i32), Arg::Int(i as i32)]);
+        }
+        let Ok([names, now, lo, hi]) = <[_; 4]>::try_from(d.run(b)) else { continue };
+        let (Ok(names), Ok(now), Ok(lo), Ok(hi)) = (names, now, lo, hi) else { continue };
+        let at = |v: &[Arg], k: usize| v.get(k).and_then(|a| a.as_f32());
+        for (k, _) in names.iter().enumerate().filter(|n| n.1.as_str().is_some_and(|x| x.ends_with("Dry/Wet"))) {
+            if let (Some(v), Some(l), Some(h)) = (at(&now, k), at(&lo, k), at(&hi, k)) {
+                if h > l && (v - l) / (h - l) > 0.9 {
+                    let _ = d.send("/live/device/set/parameter/value", &[Arg::Int(track as i32), Arg::Int(i as i32), Arg::Int(k as i32 - 2), Arg::Float(l + mix * (h - l))]);
+                }
+            }
+        }
+    }
+}
+
 fn fx_on(d: &Daw, track: usize, devs: &[String], want: &[&str]) -> anyhow::Result<Vec<String>> {
     // the channel strip and the sidechain compressor have their own keepers
     let have: Vec<&String> = devs.iter().filter(|x| is_our_fx(x) && !crate::engineer::is_desk(x)).collect();
@@ -1812,7 +1849,7 @@ fn p_all(t: &[String]) -> bool {
     t.len() == 1 && t[0] == "*"
 }
 
-fn parts_in(text: &str) -> Vec<&'static str> {
+pub fn parts_in(text: &str) -> Vec<&'static str> {
     let mut out = Vec::new();
     for w in text.split(|c: char| !c.is_alphanumeric() && c != '-') {
         if let Some(p) = part_word(w) {
@@ -2218,7 +2255,13 @@ pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
 fn swap_on(d: &Daw, track: usize, want: &str, before: &[String]) -> anyhow::Result<String> {
     let (cat, name) = want.split_once(':').unwrap_or(("sounds", want));
     let got = load_sound(d, track, cat, &[name])?;
-    let after = devices(d, track);
+    let mut after = devices(d, track);
+    // a busy Live says yes to a sample before it is on the track
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while cat == "mine" && !after.iter().any(|x| x == name) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        after = devices(d, track);
+    }
     // Live either replaced the instrument or added the new one after the old ones: drop the old
     if after.len() > before.len() && !before.is_empty() {
         for i in (0..before.len()).rev() {
@@ -2310,6 +2353,7 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
         if !same && fx_on(d, track, &devs, want).is_ok() {
             devs = devices(d, track);
         }
+        undrown(d, track, part, &devs);
         if crate::engineer::desk_on(d, sess, part, track, &devs) {
             devs = devices(d, track);
         }
@@ -2492,7 +2536,7 @@ fn flip_on(d: &Daw, s: &Spec, track: usize, notes: &[Note]) -> anyhow::Result<(V
             let k = ((beats * 2.0) as usize).clamp(4, SLICES as usize);
             starts = (0..k).map(|i| n * i / k).collect();
         }
-        starts = crate::dig::own(d, track, 0, 2, 0.0, &starts)?;
+        starts = crate::dig::own(d, track, 0, 2, 0.0, -12.0, &starts)?;
     } else if !by_ear {
         // eighths; a long recording in quarters, or its end would be out of reach
         v = cut(2)?;
@@ -4157,5 +4201,14 @@ mod tests {
         assert!(sketch(&drop).parts[0].notes.iter().any(|n| n.pitch == CRASH && n.start == 0.0));
         let (intro, _) = section_spec(&spec, "intro");
         assert!(!sketch(&intro).parts[0].notes.iter().any(|n| n.pitch == CRASH && n.start == 0.0));
+    }
+
+    #[test]
+    fn reverbs_leave_the_sound_itself() {
+        assert_eq!(blend("Drums Room", "drums"), Some(0.12));
+        assert_eq!(blend("Dark Hall", "chords"), Some(0.3));
+        assert!(blend("Slap Back", "sample").is_some());
+        // these are meant to be all the way in
+        assert!(["Drums Overdriven", "Mix Gel", "Tape Flutter", "Channel EQ", "Warm Ensemble"].iter().all(|x| blend(x, "drums").is_none()));
     }
 }

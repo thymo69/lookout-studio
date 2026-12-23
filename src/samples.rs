@@ -28,6 +28,12 @@ pub struct Item {
     /// for loops: how many beats, and how well its hits sit on that grid (0..1)
     pub beats: Option<f32>,
     pub grid: f32,
+    /// how much of it is the three notes of one chord (then `key` is that chord)
+    #[serde(default)]
+    pub triad: f32,
+    /// which way of listening this comes from
+    #[serde(default)]
+    pub heard: u8,
     pub tags: Vec<String>,
     /// the same sound under two names has the same print
     pub print: u64,
@@ -57,6 +63,9 @@ impl Item {
         format!("x{:08x}", self.print as u32)
     }
 }
+
+/// Goes up when `hear` notices more, so files are listened to again.
+const HEARD: u8 = 1;
 
 pub const KINDS: &[&str] = &["kick", "snare", "clap", "rim", "hat", "openhat", "cymbal", "tom", "perc", "shaker", "bass", "stab", "pad", "keys", "vocal", "fx", "fill", "drumloop", "toploop", "loop"];
 pub fn is_loop(kind: &str) -> bool {
@@ -315,6 +324,20 @@ fn beats_of(x: &[f32], sr: f32) -> Option<(f32, f32)> {
     }).max_by(|a, b| a.2.total_cmp(&b.2)).map(|x| (x.0, x.1))
 }
 
+/// The chord a hit plays: (root, minor, how much of the sound is its three notes). Each of them
+/// has to be there in its own right.
+fn triad_of(x: &[f32], sr: f32) -> Option<(u8, bool, f32)> {
+    let mut long = x.to_vec();
+    long.resize(long.len().max(8193), 0.0);
+    let c = crate::flip::chroma(&long, sr, |m| m);
+    let all: f32 = c.iter().sum();
+    (0..24usize).filter_map(|n| {
+        let (r, minor) = (n / 2, n % 2 == 1);
+        let notes = [c[r], c[(r + if minor { 3 } else { 4 }) % 12], c[(r + 7) % 12]].map(|v| v / all.max(1e-9));
+        notes.iter().all(|v| *v > 0.1).then(|| (r as u8, minor, notes.iter().sum::<f32>()))
+    }).max_by(|a, b| a.2.total_cmp(&b.2))
+}
+
 fn print_of(x: &[f32]) -> u64 {
     use std::hash::Hasher;
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -333,7 +356,7 @@ fn hear(root: &Path, path: &str, bytes: u64) -> anyhow::Result<Item> {
     // a minute says enough
     let part = &x[..x.len().min((sr * 60.0) as usize)];
     let pitch = pitch_of(part, sr);
-    let mut it = Item { path: path.into(), bytes, kind: kind.unwrap_or("").into(), sure: if kind.is_some() { 1.0 } else { 0.0 }, secs, db: crate::ears::loudness(part, sr), print: print_of(&x), tags: tags_in(path), feat: features(part, sr, pitch), ..Default::default() };
+    let mut it = Item { path: path.into(), bytes, kind: kind.unwrap_or("").into(), sure: if kind.is_some() { 1.0 } else { 0.0 }, secs, db: crate::ears::loudness(part, sr), print: print_of(&x), tags: tags_in(path), heard: HEARD, feat: features(part, sr, pitch), ..Default::default() };
     it.pitch = pitch.filter(|p| p.1 > 0.75).map(|p| 69.0 + 12.0 * (p.0 / 440.0).log2());
     // the key finder wants a fifth of a second at least
     it.key = key_named(it.name());
@@ -341,6 +364,14 @@ fn hear(root: &Path, path: &str, bytes: u64) -> anyhow::Result<Item> {
         let mut long = part.to_vec();
         long.resize(long.len().max(8193 + 1), 0.0);
         it.key = crate::flip::key_of(&long, sr);
+    }
+    if secs < 2.5 {
+        if let Some((root, minor, share)) = triad_of(part, sr) {
+            it.triad = share;
+            if share > 0.7 {
+                it.key = Some((root, Some(minor)));
+            }
+        }
     }
     if secs > 1.0 && secs < 60.0 {
         let by_ear = beats_of(part, sr);
@@ -531,7 +562,7 @@ pub fn scan(say: &dyn Fn(String)) -> anyhow::Result<String> {
     let old: HashMap<String, Item> = read_all(&index_path()).into_iter().map(|i| (i.path.clone(), i)).collect();
     let (mut items, mut new): (Vec<Item>, Vec<(String, u64)>) = (Vec::new(), Vec::new());
     for (p, b) in all {
-        match old.get(&p).filter(|i| i.bytes == b && !i.feat.is_empty()) {
+        match old.get(&p).filter(|i| i.bytes == b && i.heard == HEARD && !i.feat.is_empty()) {
             Some(i) => items.push(i.clone()),
             None => new.push((p, b)),
         }
@@ -733,6 +764,18 @@ mod tests {
         assert_eq!(key_named("Stab A"), None);
         assert_eq!(beats_named("AB12_lop_124bpm", 4.0 * 60.0 / 124.0), Some(4.0));
         assert_eq!(beats_named("Hit 124", 0.8), None);
+    }
+
+    #[test]
+    fn a_chord_hit_says_which_chord() {
+        let sr = 44100.0;
+        let play = |keys: &[f32]| (0..22050).map(|i| keys.iter().flat_map(|k| (1..=4).map(move |h| (440.0 * 2f32.powf((k - 69.0) / 12.0) * h as f32, h as f32))).map(|(hz, h)| (std::f32::consts::TAU * hz * i as f32 / sr).sin() / (h * h)).sum::<f32>() * 0.1).collect::<Vec<f32>>();
+        let (r, minor, share) = triad_of(&play(&[67.0, 70.0, 74.0]), sr).unwrap();
+        assert!((r, minor) == (7, true) && share > 0.7, "{share}");
+        let (r, minor, share) = triad_of(&play(&[64.0, 69.0, 73.0]), sr).unwrap();
+        assert!((r, minor) == (9, false) && share > 0.7, "{share}");
+        // one note isn't a chord
+        assert!(triad_of(&play(&[69.0]), sr).is_none());
     }
 
     #[test]

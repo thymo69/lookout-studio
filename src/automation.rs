@@ -19,7 +19,7 @@ pub enum Role {
 pub fn role_of(name: &str) -> Option<Role> {
     let l = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
-    if has(&["device on", "macro ", "chain selector", "sample rate", "volume", "output", "release", "attack", "decay", "reso", "pitch", "transpose", "detune", "jitter", "bit depth"]) && !has(&["reverb decay", "room decay"]) {
+    if has(&["device on", "macro ", "chain selector", "sample rate", "volume", "output", "release", "attack", "decay", "reso", "pitch", "transpose", "detune", "jitter", "bit depth", "size"]) && !has(&["reverb decay", "room decay"]) {
         return None;
     }
     if has(&["cutoff", "tone", "low pass", "lowpass", "post-filter", "filter freq", "frequency", "bright", "color", "colour"]) {

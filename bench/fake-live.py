@@ -143,7 +143,11 @@ class Live(threading.Thread):
             return a[:2] + [v for n in ns for v in n]
         if x == "/live/track/get/devices/name": return [a[0]] + T[a[0]]["dev"]
         if x == "/live/track/delete_device": T[a[0]]["dev"].pop(a[1]); return  # nor to this
-        if x == "/live/browser/load": T[a[0]]["dev"].append(a[2]); return [a[0], a[2]]
+        if x == "/live/browser/load":
+            D = T[a[0]]["dev"]
+            if len(a) > 3 and a[3]: del D[:1]; D.insert(0, a[2])
+            else: D.append(a[2])
+            return [a[0], a[2]]
         if x == "/live/device/sidechain": T[a[0]]["dev"][a[1]] = a[-1]; return [a[0]]
         if x.startswith("/live/device/get/parameters/"):
             return a[:2] + {"name": ["Device On", "Filter Cutoff", "Reverb Decay", "Transpose"], "value": [1.0, 0.5, 0.5, 0.0], "min": [0.0] * 3 + [-48.0], "max": [1.0] * 3 + [48.0]}[x.split("/")[-1]]
@@ -157,7 +161,7 @@ class Live(threading.Thread):
             n = int(os.environ.get("SLICES", 16))
             size = os.path.getsize(f) // 6 if f else 0
             return [a[0], n, 0, f.replace("\\", "/"), size, 44100] + [i * size // n for i in range(n)] if f else [a[0], n, 0, "", 0, 0]
-        if x == "/live/simpler/own": self.own[T[a[0]]["name"]] = (T[a[0]]["dev"][a[1]], a[2], a[3], round(a[4], 1), len(a) - 4); return [a[0]] + ([0] + a[5:] if a[2] == 2 else [])
+        if x == "/live/simpler/own": self.own[T[a[0]]["name"]] = (T[a[0]]["dev"][a[1]], a[2], a[3], round(a[4], 1), len(a) - 5); return [a[0]] + ([0] + a[6:] if a[2] == 2 else [])
         if x == "/live/simpler/cuts": return [a[0]] + sorted({1, *a[2:]})
         if x == "/live/arrangement/clear": self.arr[a[0]] = []; return [a[0]]
         if x == "/live/arrangement/place":
