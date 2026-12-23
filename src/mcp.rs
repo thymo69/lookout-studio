@@ -54,6 +54,7 @@ fn tools() -> Value {
         t("studio_view", "What the studio's live lane hears right now: note, Hz, cents, key, input device, MIDI port.", json!({}), json!([])),
         t("studio_test", "Run a studio self-test: 'latency' (synthetic notes through the detector) or 'loop' (plays into VB-Audio Cable and listens on its output), 'chords', or 'jam' (a 30 s groove in real time through the ears, chord model and bass player; scores timing and notes).", json!({"kind": {"type": "string", "enum": ["latency", "loop", "chords", "jam"]}}), json!(["kind"])),
         t("studio_devices", "List audio inputs and MIDI outputs.", json!({}), json!([])),
+        t("samples", "The user's own sample library (Music/Lookout Samples): what is in it by kind, with its tempo and key. Empty query: a summary. \"scan\": listen to new files (seconds to a minute). Other words search it. Songs use these on their own; to ask for them say \"use my samples\", \"use my breaks\" or \"another kit\" to studio_say.", json!({"query": {"type": "string"}}), json!([])),
         t("memory_recall", "Lookout's persistent memory (kept across sessions in ~/.lookout-studio/memory.jsonl): the memories that best fit `query`, ranked by relevance (BM25), recency and importance. Empty query: what it has learned (lessons it applies to new sketches, recent notes). Call this at the start of a session to pick up where the user left off.", json!({"query": {"type": "string"}, "k": {"type": "integer", "description": "how many (default 8)"}}), json!([])),
         t("memory_remember", "Remember something for future sessions: a preference, a decision, what worked or didn't (\"likes the snare a little late in hiphop\", \"the user's interface is a Scarlett 2i2\"). Keep it to one fact, in plain words. Never store passwords, keys or personal identifiers.", json!({"text": {"type": "string"}, "importance": {"type": "integer", "description": "1 (trivia) to 10 (core), default 6"}}), json!(["text"])),
         t("memory_forget", "Forget memories: give an id (from memory_recall) or words every forgotten memory contains. Returns how many were removed.", json!({"what": {"type": "string"}}), json!(["what"]))
@@ -466,6 +467,10 @@ fn call_tool(name: &str, a: &Value) -> Value {
                 Err(e) => fail(e.to_string()),
             }
         }
+        "samples" => match a["query"].as_str().unwrap_or("").trim() {
+            "scan" => crate::samples::scan(&|_| {}).map(text).unwrap_or_else(|e| fail(e.to_string())),
+            q => text(crate::samples::look_up(q)),
+        },
         "memory_recall" => {
             let q = a["query"].as_str().unwrap_or("");
             if q.trim().is_empty() {

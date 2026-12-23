@@ -1430,6 +1430,9 @@ pub fn sounds(style: Style, part: &str) -> (&'static str, &'static [&'static str
 /// Load a browser item onto a track (needs Lookout's /live/browser/load addition to
 /// AbletonOSC). Tries each name, then the category's first item; returns what loaded.
 pub fn load_sound(d: &Daw, track: usize, category: &str, names: &[&str]) -> anyhow::Result<String> {
+    if category == "mine" {
+        return crate::dig::load(d, track, names.first().copied().unwrap_or(""));
+    }
     let mut last = None;
     for name in names.iter().copied().chain(std::iter::once("*")) {
         if name == "*" && (category == "drums" || category == "audio_effects") {
@@ -1826,6 +1829,9 @@ fn sound_for(phrase: &str) -> (Option<&'static str>, &'static str, String) {
     let p = phrase.trim();
     // "my felt piano": a preset or rack the artist saved in Live's User Library
     if let Some(own) = p.strip_prefix("my ") {
+        if let Some((part, s)) = crate::dig::called(own) {
+            return (part, "mine", s.trim_start_matches("mine:").to_string());
+        }
         return (None, "user_library", own.to_string());
     }
     if let Some((name, _)) = crate::palette::plugin(p) {
@@ -1855,9 +1861,19 @@ fn sound_for(phrase: &str) -> (Option<&'static str>, &'static str, String) {
 /// Returns what changed (empty = nothing understood). Each clause ("louder drums, more reverb on
 /// the lead") is its own change, so a move only goes to the part named in its clause.
 pub fn revise(sess: &mut Session, request: &str) -> Vec<String> {
+    revise_all(sess, request).iter().map(|d| crate::dig::clean(d)).collect()
+}
+
+fn revise_all(sess: &mut Session, request: &str) -> Vec<String> {
     // harmony first ("a tritone sub", "ii V I", "richer chords")
     let (mut known, rest) = crate::harmony::direct(sess, request);
     let Some(rest) = rest else { return known };
+    // whose sounds ("use my samples", "another kit")
+    let whose = crate::dig::direct(sess, &rest);
+    if !whose.is_empty() {
+        known.extend(whose);
+        return known;
+    }
     // the sample ("flip it", "reverse the sample"), then the bass line ("a rolling bassline")
     let (did, rest) = crate::flip::direct(sess, &rest);
     known.extend(did);
@@ -2192,7 +2208,11 @@ pub fn devices(d: &Daw, track: usize) -> Vec<String> {
 /// Put `want` ("category:name") on a Lookout track, replacing what the producer loaded before.
 pub fn swap_sound(d: &Daw, track: usize, want: &str) -> anyhow::Result<String> {
     let before = devices(d, track);
-    swap_on(d, track, want, &before)
+    let got = swap_on(d, track, want, &before)?;
+    if let Some(name) = want.strip_prefix("mine:") {
+        crate::dig::ready(d, track, "", name)?;
+    }
+    Ok(got)
 }
 
 fn swap_on(d: &Daw, track: usize, want: &str, before: &[String]) -> anyhow::Result<String> {
@@ -2208,16 +2228,33 @@ fn swap_on(d: &Daw, track: usize, want: &str, before: &[String]) -> anyhow::Resu
     Ok(got)
 }
 
+/// The one instrument on the track is one the producer picks from, not the user's own choice.
+fn played_by_us(_s: &Spec, part: &str, devs: &[String]) -> bool {
+    let recent = crate::theory::recent();
+    let ours = |dev: &str| crate::dig::ours(dev) || Style::ALL.iter().any(|st| sounds(*st, part).1.iter().chain(crate::theory::more_sounds(*st, part)).any(|n| n.eq_ignore_ascii_case(dev))) || part == crate::flip::PART && crate::flip::ours(dev) || recent.iter().any(|t| t.sounds.iter().any(|n| n.eq_ignore_ascii_case(dev)));
+    let inst: Vec<&String> = devs.iter().filter(|x| !is_our_fx(x)).collect();
+    inst.len() == 1 && ours(inst[0])
+}
+
 /// Give a part's track its sound, effects and sidechain. `devs` is what it has now; returns what
 /// it ends up with.
 pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize, mut devs: Vec<String>, instruments: bool, report: &mut Vec<String>) -> Vec<String> {
-    if let Some(want) = sess.sounds.get(part) {
+    // a break of the artist's is turned to the song's tempo
+    let turned = |x: &str| x.strip_prefix("mine:").filter(|_| part == "break").map(|n| format!("mine:{}", crate::dig::at_tempo(n, s.bpm))).unwrap_or_else(|| x.to_string());
+    if let Some(want) = &sess.sounds.get(part).map(|x| turned(x)) {
         let wanted = want.split_once(':').map(|x| x.1).unwrap_or(want);
         // already there? ("funky break" is on if the device is "Break Funky 102 bpm")
         let has = |dev: &str| dev.eq_ignore_ascii_case(wanted) || wanted.split_whitespace().all(|w| dev.to_lowercase().contains(&w.to_lowercase()));
         if devs.first().map(|x| !has(x)).unwrap_or(true) {
             match swap_on(d, track, want, &devs) {
-                Ok(_) => devs = devices(d, track),
+                Ok(_) => {
+                    if want.starts_with("mine:") {
+                        if let Err(e) = crate::dig::ready(d, track, part, wanted) {
+                            report.push(format!("  {part}: {e}"));
+                        }
+                    }
+                    devs = devices(d, track)
+                }
                 Err(_) if want.starts_with("plugins:") => report.push(format!("  {wanted} isn't in Live's Plug-Ins list, so {part} keeps its sound. Get it from {}, then turn on VST3 in Live's Plug-Ins settings", crate::palette::plugin(wanted).map(|p| p.1).unwrap_or("its maker"))),
                 Err(e) => report.push(format!("  couldn't load {wanted} on Lookout {part}: {e}")),
             }
@@ -2225,14 +2262,26 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
     } else if instruments {
         let (cat, names) = sounds(s.style, part);
         // the sound this take rolled first, the style's own if it won't load
-        let mine = s.roll.as_ref().and_then(|r| r.sounds.get(part)).and_then(|x| x.split_once(':')).map(|x| x.1);
+        let rolled = s.roll.as_ref().and_then(|r| r.sounds.get(part)).map(|x| turned(x));
+        let rolled = rolled.as_deref().and_then(|x| x.split_once(':'));
+        let own = rolled.filter(|x| x.0 == "mine").map(|x| x.1);
+        if let Some(n) = own.filter(|n| !devs.iter().any(|x| x == n)) {
+            // the artist's own sample, unless they put something else there themselves
+            if devs.is_empty() || played_by_us(s, part, &devs) {
+                match swap_on(d, track, &format!("mine:{n}"), &devs).and_then(|_| crate::dig::ready(d, track, part, n)) {
+                    Ok(_) => {}
+                    Err(e) => report.push(format!("  couldn't use your {} on {part}, so it gets one of Live's: {e}", crate::dig::plain(n))),
+                }
+                devs = devices(d, track);
+            }
+        }
+        let got = own.is_some_and(|n| devs.iter().any(|x| x == n));
+        let mine = if got { own } else { rolled.filter(|x| x.0 != "mine").map(|x| x.1) };
         let names: &[&str] = &mine.into_iter().chain(names.iter().copied()).collect::<Vec<_>>();
         // a sound the producer picked for another style or take gets this one's sound;
         // anything else on the track (the user's own choice) stays
-        let recent = crate::theory::recent();
-        let ours = |dev: &str| Style::ALL.iter().any(|st| sounds(*st, part).1.iter().chain(crate::theory::more_sounds(*st, part)).any(|n| n.eq_ignore_ascii_case(dev))) || part == crate::flip::PART && crate::flip::ours(dev) || recent.iter().any(|t| t.sounds.iter().any(|n| n.eq_ignore_ascii_case(dev)));
         let inst: Vec<&String> = devs.iter().filter(|x| !is_our_fx(x)).collect();
-        let restyle = inst.len() == 1 && ours(inst[0]) && match mine {
+        let restyle = inst.len() == 1 && played_by_us(s, part, &devs) && match mine {
             Some(m) => !m.eq_ignore_ascii_case(inst[0]),
             None => !names.iter().any(|n| n.eq_ignore_ascii_case(inst[0])),
         };
@@ -2264,7 +2313,9 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
         if crate::engineer::desk_on(d, sess, part, track, &devs) {
             devs = devices(d, track);
         }
-        if let Some(p) = devs.first().and_then(|x| crate::ears::known().heard.get(x).copied()) {
+        if let Some(db) = devs.first().and_then(|x| crate::dig::level(x)) {
+            crate::engineer::stage(d, s.style, part, track, &devs, db);
+        } else if let Some(p) = devs.first().and_then(|x| crate::ears::known().heard.get(x).copied()) {
             // a sound that rings on is louder than its peak says
             let rings = if part == "lead" { (p.hold - 0.4) * 10.0 } else { 0.0 };
             crate::engineer::stage(d, s.style, part, track, &devs, p.db + rings);
@@ -2418,10 +2469,14 @@ fn flip_on(d: &Daw, s: &Spec, track: usize, notes: &[Note]) -> anyhow::Result<(V
     let frames = |v: &[Arg]| v.iter().filter_map(|a| a.as_i32()).map(|x| x.max(0) as usize).collect::<Vec<usize>>();
     let mut v = cut(2)?;
     let path = v.get(3).and_then(|a| a.as_str()).unwrap_or("").to_string();
-    let beats = match v.get(2) {
-        Some(Arg::Float(b)) => *b,
+    let own = crate::dig::ours(name).then(|| crate::breaks::read_audio(std::path::Path::new(&path)).ok().map(|(x, sr)| (x.len(), sr))).flatten();
+    let beats = match (own, v.get(2)) {
+        // the artist's own runs at its own speed
+        (Some((n, sr)), _) => n as f32 / sr * s.bpm / 60.0,
+        (_, Some(Arg::Float(b))) => *b,
         _ => 0.0,
     };
+    let whose = own;
     // cut where the syllables and notes start, not on a grid that goes through the middle of them
     let own = crate::flip::cuts(&path).unwrap_or_default();
     let mut starts = Vec::new();
@@ -2431,7 +2486,14 @@ fn flip_on(d: &Daw, s: &Spec, track: usize, notes: &[Note]) -> anyhow::Result<(V
         starts = ask("/live/simpler/cuts", &a).map(|v| frames(&v[1.min(v.len())..])).unwrap_or_default();
     }
     let by_ear = starts.len() >= 6;
-    if !by_ear {
+    if let Some((n, _)) = whose {
+        // no tempo guessed, nothing stretched; eighths where nothing starts to cut on
+        if !by_ear {
+            let k = ((beats * 2.0) as usize).clamp(4, SLICES as usize);
+            starts = (0..k).map(|i| n * i / k).collect();
+        }
+        starts = crate::dig::own(d, track, 0, 2, 0.0, &starts)?;
+    } else if !by_ear {
         // eighths; a long recording in quarters, or its end would be out of reach
         v = cut(2)?;
         if v.get(1).and_then(|a| a.as_i32()).unwrap_or(0) > SLICES {
@@ -2566,7 +2628,13 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
         let mut notes = p.notes.clone();
         let mut sliced = String::new();
         if p.name == "break" && !devs.is_empty() {
-            match d.query("/live/simpler/slice", &[Arg::Int(track as i32), Arg::Int(0), Arg::Int(0)]) {
+            // the artist's own break is cut already, on 16ths of the song's tempo
+            let own = crate::dig::cuts(&devs[0]).map(|(p, starts)| {
+                let mut v = vec![Arg::Int(track as i32), Arg::Int(starts.len() as i32), Arg::Float(starts.len() as f32 / 4.0), Arg::Str(p.to_string_lossy().into_owned()), Arg::Int(0), Arg::Int(44100)];
+                v.extend(starts.iter().map(|x| Arg::Int(*x as i32)));
+                v
+            });
+            match own.map(Ok).unwrap_or_else(|| d.query("/live/simpler/slice", &[Arg::Int(track as i32), Arg::Int(0), Arg::Int(0)])) {
                 Ok(v) => {
                     let n = v.get(1).and_then(|a| a.as_i32()).unwrap_or(16).max(1) as u32;
                     for x in notes.iter_mut() {
@@ -2607,6 +2675,9 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
                     continue;
                 }
             }
+        }
+        if p.name == "chords" && devs.first().is_some_and(|x| crate::dig::ours(x)) {
+            notes = crate::dig::one_key(&notes);
         }
         let clip = Clip { track, slot, beats, name: format!("{} {} {}", s.style.name(), section, p.name), notes };
         clips.push((p.name, clip, devs, yes_clip(&now[has]), new, sliced));
@@ -2674,7 +2745,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     if !silent.is_empty() {
         report.push(format!("  needs an instrument to be heard: {} (drums want a Drum Rack kit; the rest any synth)", silent.join(", ")));
     }
-    Ok(report.join("\n"))
+    Ok(crate::dig::clean(&report.join("\n")))
 }
 
 /// Is this section a lift (where the energy peaks)?
@@ -3200,7 +3271,7 @@ pub fn apply_change(before: &Session, sess: &mut Session, play: bool) -> anyhow:
     }
     let secs = started.elapsed().as_secs_f32();
     report.insert(0, format!("changed the whole song in place: {wrote} clips over {} sections{}, {secs:.0} s", edits.len(), if before.timeline { ", timeline updated" } else { "" }));
-    Ok(report.join("\n"))
+    Ok(crate::dig::clean(&report.join("\n")))
 }
 
 /// Put each section's clips end to end on these tracks of the Arrangement. Returns how many.
@@ -3314,7 +3385,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
             play_timeline_from_top(&d);
             report.push("  playing from the top of the arrangement".into());
         }
-        return Ok(report.join("\n"));
+        return Ok(crate::dig::clean(&report.join("\n")));
     }
     let _ = d.send("/live/app/show", &[Arg::Str("Session".into())]);
     let mut report = vec![format!(
@@ -3332,7 +3403,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         play_song(order);
         report.push("  playing it through from the top (say \"stop\" to stop, \"play the song\" to hear it again)".into());
     }
-    Ok(report.join("\n"))
+    Ok(crate::dig::clean(&report.join("\n")))
 }
 
 static SONG_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -3549,7 +3620,7 @@ pub fn arrange(sess: &mut Session, play: bool) -> anyhow::Result<String> {
     if !gone.is_empty() {
         report.push(format!("  removed empty tracks to stay within Live's track limit: {}", gone.join(", ")));
     }
-    Ok(report.join("\n"))
+    Ok(crate::dig::clean(&report.join("\n")))
 }
 
 /// Play the Arrangement from bar 1. Live starts from wherever it last stopped, but jumps when the

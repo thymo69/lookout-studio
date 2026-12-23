@@ -48,6 +48,8 @@ mod taste;
 mod teach;
 mod reference;
 mod memory;
+mod samples;
+mod dig;
 mod model;
 mod overlay;
 mod uia;

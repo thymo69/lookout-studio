@@ -35,6 +35,8 @@ pub enum Intent {
     Jam(String),
     /// stop Live and anything Lookout is doing
     Stop,
+    /// the artist's own samples: scan the folder, look something up, or say what there is
+    Samples(String),
     /// play every sound once and measure it (how many at most)
     LearnSounds(usize),
     /// two takes to choose between: of a request, or of the last one on other instruments
@@ -81,6 +83,7 @@ pub const HELP: &str = "say it in plain words:\n\
   put it on the timeline · check the mix · mix it like an engineer · explain the mix\n\
   it's muddy · too boomy · I can't hear the lead · make it wider · more air\n\
   more creative flavor · add ghost notes · double the lead · stutter the chords\n\
+  scan my samples · what samples do I have · use my samples · use my breaks · another kit\n\
   flip a vocal sample · flip it again · reverse the sample · another sample · no sample\n\
   a rolling bass line · make the bass wobble · another bass line · gate the chords · add a fake drop\n\
   give me two versions · pick B · I love this · I hate the bass · what's my taste\n\
@@ -145,6 +148,7 @@ pub fn route(q: &str, has_session: bool) -> Intent {
             "taste" => Intent::Taste { reset: rest == "reset" },
             "why" | "teach" | "explain" => Intent::Teach(orig_rest),
             "study" => Intent::Study(Some(orig_rest.trim_matches('"').to_string()).filter(|r| r.contains('.'))),
+            "samples" | "crate" => Intent::Samples(orig_rest),
             "sounds" => Intent::LearnSounds(rest.parse().unwrap_or(usize::MAX)),
             "remember" => Intent::Remember(orig_rest),
             "forget" => Intent::Forget(orig_rest),
@@ -180,6 +184,15 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     if has(&["learn the sounds", "learn my sounds", "learn your sounds", "measure the sounds", "listen to the sounds", "listen to every sound", "learn all the sounds"]) {
         let n = l.split(|c: char| !c.is_ascii_digit()).find_map(|w| w.parse().ok()).unwrap_or(usize::MAX);
         return Intent::LearnSounds(n);
+    }
+    if has(&["scan my samples", "scan the samples", "scan my sample", "learn my samples", "index my samples", "rescan"]) {
+        return Intent::Samples("scan".into());
+    }
+    if has(&["what samples do i have", "what samples have i", "show my samples", "list my samples", "how many samples"]) {
+        return Intent::Samples(String::new());
+    }
+    if let Some(what) = ["find a sample of ", "find samples of ", "search my samples for ", "find me a sample of ", "look for a sample of "].iter().find_map(|p| l.strip_prefix(p)) {
+        return Intent::Samples(what.to_string());
     }
     if let Some(what) = crate::reference::asked(q) {
         return Intent::Study(what);
@@ -406,6 +419,10 @@ fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fing
         // the words win over habits
         sounds.extend(brief.sounds.clone());
         theory::roll_music(&mut spec, req, form, gn, &sounds, &used, &mut r);
+        // "my stabs" is a sound of theirs, not the one the word stands for
+        if let Some(r) = &spec.roll {
+            sounds.retain(|p, _| !r.sounds.get(p).is_some_and(|s| s.starts_with("mine:")));
+        }
         crate::flip::settle(&mut spec, req);
         if let Some(k) = &like {
             k.feel(&mut spec);
@@ -590,6 +607,10 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             })
         }
         Intent::Jam(a) => return Some(crate::jam::command(&a)),
+        Intent::Samples(what) => match what.trim() {
+            "scan" => crate::samples::scan(say),
+            what => Ok(crate::samples::look_up(what)),
+        },
         Intent::LearnSounds(n) => crate::ears::audition(n, say),
         Intent::Versions(req) => versions(&req, say),
         Intent::Version { which, choose } => version(which, choose),

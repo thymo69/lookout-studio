@@ -833,6 +833,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
     let touches = crate::engineer::roll(spec, &t);
     spec.roll.as_mut().unwrap().touches = touches;
     crate::flip::roll(spec, &t, asked, used);
+    crate::dig::roll(spec, &t, asked, used);
 }
 
 /// The instruments for a take. `asked` holds the sounds the words chose.
@@ -890,6 +891,11 @@ pub fn another_sound(spec: &Spec, part: &str) -> Option<String> {
     let old = spec.roll.as_ref()?;
     let mut keep = old.sounds.clone();
     let was = keep.remove(part)?;
+    if was.starts_with("mine:") {
+        if let Some(s) = crate::dig::another(spec, part, &was) {
+            return Some(s);
+        }
+    }
     let used = [was.split_once(':').map(|x| x.1).unwrap_or(&was).to_string()];
     let genre = Some(old.genre.as_str()).filter(|g| !g.is_empty());
     let mut r = Rand(fresh());
@@ -1079,6 +1085,7 @@ pub fn describe(spec: &Spec) -> String {
     }
     v.push(crate::bass::name(r.bass).into());
     v.extend(crate::flip::says(spec));
+    v.extend(crate::dig::says(spec));
     v.extend(harmony::MOVES.iter().filter(|m| r.moves.iter().any(|x| x == m.name)).map(|m| m.says.split(':').next().unwrap_or(m.says).to_string()));
     if r.slash {
         v.push("inversions in the bass".into());

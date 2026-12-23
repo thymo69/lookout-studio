@@ -1,8 +1,8 @@
 diff --git a/abletonosc/view.py b/abletonosc/view.py
-index 76aefec..65118aa 100644
+index 76aefec..fbba057 100644
 --- a/abletonosc/view.py
 +++ b/abletonosc/view.py
-@@ -48,3 +48,349 @@ class ViewHandler(AbletonOSCHandler):
+@@ -48,3 +48,379 @@ class ViewHandler(AbletonOSCHandler):
          self.osc_server.add_handler('/live/view/start_listen/selected_track', partial(self._start_listen, self.song.view, "selected_track", getter=get_selected_track))
          self.osc_server.add_handler('/live/view/stop_listen/selected_scene', partial(self._stop_listen, self.song.view, "selected_scene"))
          self.osc_server.add_handler('/live/view/stop_listen/selected_track', partial(self._stop_listen, self.song.view, "selected_track"))
@@ -342,6 +342,36 @@ index 76aefec..65118aa 100644
 +            return (int(params[0]),) + tuple(int(x) for x in sample.slices)
 +
 +        self.osc_server.add_handler("/live/simpler/cuts", _safe(simpler_cuts))
++
++        # /live/simpler/own (track, device, mode, semitones, cents, cut, cut, ...) -> (track, slices...)
++        # A sample of the user's own: never warped, so Live doesn't guess a tempo and stretch it.
++        # mode 0 plays it over the keys, 2 cuts it at these frames; hits play to their end.
++        def simpler_own(params: Optional[Tuple] = ()):
++            device = self.song.tracks[int(params[0])].devices[int(params[1])]
++            if device.class_name != "OriginalSimpler":
++                raise ValueError("%s isn't a Simpler" % device.name)
++            sample, mode = device.sample, int(params[2])
++            sample.warping = False
++            device.playback_mode = mode
++            for name, value in (("Transpose", float(params[3])), ("Detune", float(params[4]))):
++                for p in device.parameters:
++                    if p.name == name:
++                        p.value = max(p.min, min(p.max, value))
++            if mode != 2:
++                return (int(params[0]),)
++            device.slicing_playback_mode = 1  # Poly
++            for p in device.parameters:
++                if p.name == "Trigger Mode" and p.is_quantized:
++                    names = [str(x) for x in p.value_items]
++                    if "Trigger" in names:
++                        p.value = names.index("Trigger")
++            sample.slicing_style = 3  # Manual
++            sample.clear_slices()
++            for f in params[5:]:
++                sample.insert_slice(int(f))
++            return (int(params[0]),) + tuple(int(x) for x in sample.slices)
++
++        self.osc_server.add_handler("/live/simpler/own", _safe(simpler_own))
 +
 +        # /live/simpler/get (track, device) -> (track, playback mode, warping, warp mode, slices, file)
 +        def simpler_get(params: Optional[Tuple] = ()):

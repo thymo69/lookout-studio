@@ -448,3 +448,27 @@ Rules, no model, like the rest.
 `TAKE="uk garage" cargo test flip::tests::takes_to_read -- --ignored --nocapture` prints takes as grids.
 `LOOPS=<Core Library/Samples/Loops/Tonal> cargo test hears_the_loops -- --ignored --nocapture` compares
 the key it hears with the key each loop is labelled with.
+
+## Your own samples (`src/samples.rs`, `src/dig.rs`)
+
+Put WAV or AIFF files in `Music/Lookout Samples` (or point `LOOKOUT_SAMPLES` at a folder) and say
+"scan my samples". The originals are never changed, and nothing leaves the computer.
+
+- **What each one is**: its name and folders say so for most. The rest are recognized by ear, by a small
+  network trained at every scan on the ones whose names do say. It only counts when it is sure (0.6). To
+  measure it, hide each pack in turn: `cargo test --release how_well -- --ignored --nocapture` with
+  `LOOKOUT_INDEX` set to the index (`~/.lookout-studio/samples.jsonl`).
+- **Also heard**: length, loudness, pitch, key, how many beats a loop has and how well its hits sit on them.
+- **Kits**: up to 16 hits, mostly from one drum set of a fitting kind of pack, written one after the other
+  into one file whose slices fall on the drum keys (36 kick, 38 snare, 42 hat...).
+- **Breaks**: turned faster or slower like a record to the song's tempo, cut in 16ths, then chopped by
+  their own kicks and snares.
+- **Loops and voices** are flipped like Live's own, in a key close to the song's.
+- **Hits as instruments**: tones and basses tuned by their own pitch; a stab that is a whole chord plays
+  each chord as one key, its root, when its major or minor is the song's.
+- New songs use them on their own about 60% of the time on the drums, 70% on breaks and samples, less on
+  the rest, and not the ones the last dozen takes used. "use my samples", "use my breaks", "my stabs",
+  "another kit", "swap the break for my night break", "back to stock sounds".
+- **Look around**: "what samples do I have", "find samples of rhodes", the MCP tool `samples`.
+- The copies Live plays are in `Samples/Lookout` of the User Library. Sets refer to them, so they stay.
+- `/live/simpler/own` (track, device, mode, semitones, cents, cuts...) is new in the AbletonOSC addition.

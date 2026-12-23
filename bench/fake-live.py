@@ -47,7 +47,7 @@ class Live(threading.Thread):
         self.s.bind(("127.0.0.1", PORT))
         self.tracks, self.scenes, self.clips, self.arr = [], [""], {}, {}
         self.n = self.asked = 0
-        self.fired, self.unknown, self.errors, self.tuned = [], set(), [], {}
+        self.fired, self.unknown, self.errors, self.tuned, self.own = [], set(), [], {}, {}
         self.tempo, self.playing = 120.0, 0
         self.t0, self.vol, self.first = time.time(), {}, {}
         # the playhead counts on from here at the tempo of the moment (SPEED=1: at Live's own pace)
@@ -152,10 +152,12 @@ class Live(threading.Thread):
             return [1]
         if x == "/live/simpler/slice":
             # Live's own loop if it's on this PC, cut in even parts, so the listening is real
-            f = next(iter(glob.glob("C:/ProgramData/Ableton/*/Resources/Core Library/Samples/Loops/*/*/" + glob.escape(T[a[0]]["dev"][0]) + ".[wa][ai][vf]")), "")
+            mine = os.path.join(os.environ.get("LOOKOUT_USER_LIBRARY", ""), "Samples", "Lookout", T[a[0]]["dev"][0] + ".wav")
+            f = mine if os.path.isfile(mine) else next(iter(glob.glob("C:/ProgramData/Ableton/*/Resources/Core Library/Samples/Loops/*/*/" + glob.escape(T[a[0]]["dev"][0]) + ".[wa][ai][vf]")), "")
             n = int(os.environ.get("SLICES", 16))
             size = os.path.getsize(f) // 6 if f else 0
             return [a[0], n, 0, f.replace("\\", "/"), size, 44100] + [i * size // n for i in range(n)] if f else [a[0], n, 0, "", 0, 0]
+        if x == "/live/simpler/own": self.own[T[a[0]]["name"]] = (T[a[0]]["dev"][a[1]], a[2], a[3], round(a[4], 1), len(a) - 4); return [a[0]] + ([0] + a[5:] if a[2] == 2 else [])
         if x == "/live/simpler/cuts": return [a[0]] + sorted({1, *a[2:]})
         if x == "/live/arrangement/clear": self.arr[a[0]] = []; return [a[0]]
         if x == "/live/arrangement/place":
@@ -179,6 +181,7 @@ def main():
     # a throwaway profile: the real session and memory stay as they are
     os.environ["USERPROFILE"] = tmp
     os.environ["LOOKOUT_MEMORY"] = os.path.join(tmp, "mem.jsonl")
+    os.environ["LOOKOUT_USER_LIBRARY"] = os.path.join(tmp, "User Library")  # copies of samples go here
     p = subprocess.Popen([exe, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     ids = iter(range(1, 999))
     def call(method, params):
@@ -214,6 +217,7 @@ def main():
     print("tracks", [(t["name"], t["dev"]) for t in live.tracks])
     print("unanswered addresses:", sorted(live.unknown))
     print("sample chops tuned:", live.tuned)
+    print("own samples (device, mode, semitones, cents, slices):", *live.own.items(), sep="\n  ")
     print("errors:", live.errors[:10], len(live.errors))
     if os.environ.get("COUNT"): print("messages:", sorted(live.count.items(), key=lambda x: -x[1])[:20])
     p.kill()

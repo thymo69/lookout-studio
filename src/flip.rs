@@ -69,6 +69,15 @@ fn kind_of(name: &str) -> Option<char> {
     LIBRARY.iter().find(|l| l.1.iter().any(|n| n.eq_ignore_ascii_case(name))).map(|l| l.0)
 }
 
+/// The kinds a take was going to flip, by the loop it had picked.
+pub fn kinds_like(sound: &str) -> Vec<char> {
+    match kind_of(bare(sound)) {
+        Some('g') => vec!['k', 's'],
+        Some(k) => vec![k],
+        None => vec!['v', 'k', 's'],
+    }
+}
+
 /// Is this device one of the loops Lookout picks from?
 pub fn ours(device: &str) -> bool {
     kind_of(device).is_some()
@@ -77,7 +86,7 @@ pub fn ours(device: &str) -> bool {
 /// "Vocal Patience Main, gated in 16ths, backwards".
 pub fn says(spec: &Spec) -> Option<String> {
     let (s, r) = (sample(spec)?, spec.roll.as_ref()?);
-    let mut v = format!("flips {}: {}", bare(s), WAYS[r.flip as usize % WAYS.len()].says);
+    let mut v = format!("flips {}: {}", crate::dig::plain(bare(s)), WAYS[r.flip as usize % WAYS.len()].says);
     if r.reverse {
         v += ", backwards";
     }
@@ -149,8 +158,12 @@ fn way_in(t: &str) -> Option<u8> {
 fn named(t: &str) -> Option<String> {
     let skip = ["flip", "flips", "sample", "samples", "a", "an", "the", "loop", "loops", "up", "chop", "chopped", "and", "it", "file", "called", "bpm", "some", "with", "please", "use"];
     if let Some((_, own)) = t.split_once(" my ") {
-        let own: Vec<&str> = own.split_whitespace().take_while(|w| !["and", "into", "with", "as", "for", "like", "backwards"].contains(w)).filter(|w| !["sample", "file"].contains(w)).collect();
+        let own: Vec<&str> = own.split_whitespace().take_while(|w| !["and", "into", "with", "as", "for", "like", "backwards"].contains(w)).filter(|w| !["sample", "samples", "file", "library", "packs", "own", "crate", "collection", "archive", "sounds"].contains(w)).collect();
         if !own.is_empty() {
+            // in the sample library, or in Live's own User Library
+            if let Some((_, s)) = crate::dig::called(&own.join(" ")) {
+                return Some(s);
+            }
             return Some(format!("user_library:{}", own.join(" ")));
         }
     }
@@ -165,6 +178,11 @@ fn choose(kinds: &[char], not: &[String], r: &mut Rand) -> String {
     let all = LIBRARY.iter().find(|l| l.0 == k).map(|l| l.1).unwrap_or(LIBRARY[0].1);
     let new: Vec<&str> = all.iter().copied().filter(|n| !not.iter().any(|u| bare(u).eq_ignore_ascii_case(n))).collect();
     format!("samples:{}", r.pick(if new.is_empty() { all } else { &new }))
+}
+
+/// One of Live's own, of any kind that has a tune in it.
+pub fn stock(r: &mut Rand) -> String {
+    choose(&['v', 'k', 's'], &[], r)
 }
 
 /// Decide a new take's sample: always when the words ask, often where the music is made of them.
@@ -411,7 +429,7 @@ pub fn key_in(name: &str) -> Option<(u8, Option<bool>)> {
 
 /// The key of some audio, from how much of each pitch class is in it. None when nothing fits well:
 /// a wrong key would put every chop out of tune.
-fn key_of(x: &[f32], sr: f32) -> Option<(u8, Option<bool>)> {
+pub fn key_of(x: &[f32], sr: f32) -> Option<(u8, Option<bool>)> {
     const N: usize = 8192;
     const SURE: f32 = 0.6;
     let mut chroma = [0f32; 12];
@@ -658,6 +676,7 @@ fn clause(sess: &mut Session, c: &str) -> Vec<String> {
     }
     let seed = sess.spec.seed;
     let style = sess.spec.style;
+    let whole = sess.spec.clone();
     let Some(r) = sess.spec.roll.as_mut() else { return Vec::new() };
     let mut dice = Rand(seed ^ r.flip_seed.rotate_left(9) ^ 0x7365_636f_6e64);
     if out(&t) {
@@ -671,12 +690,14 @@ fn clause(sess: &mut Session, c: &str) -> Vec<String> {
     let old = r.sounds.get(PART).cloned();
     let mut did = Vec::new();
     let other = has(&t, &["another", "different sample", "new sample", "other sample", "change the sample", "swap the sample"]) && !has(&t, &["another way"]);
-    let kind_now = old.as_deref().and_then(|o| kind_of(bare(o)));
+    let kind_now = old.as_deref().and_then(|o| kind_of(bare(o)).or_else(|| crate::dig::voice_of(bare(o))));
     if old.is_none() || other || name.as_ref().is_some_and(|n| Some(n) != old.as_ref()) || told.first().is_some_and(|k| Some(*k) != kind_now) {
         let usual = taste(style, &r.genre).1;
         let kinds = if !told.is_empty() { &told[..] } else if usual.is_empty() { &['v', 'k', 's'][..] } else { usual };
         let not: Vec<String> = old.iter().cloned().collect();
-        let new = name.unwrap_or_else(|| choose(kinds, &not, &mut dice));
+        // one of theirs is followed by another of theirs
+        let theirs = old.as_deref().filter(|o| o.starts_with("mine:") && name.is_none()).and_then(|o| crate::dig::another_like(&whole, PART, o, kinds));
+        let new = name.or(theirs).unwrap_or_else(|| choose(kinds, &not, &mut dice));
         r.sounds.insert(PART.into(), new.clone());
         sess.sounds.remove(PART);
         if new.starts_with("user_library:") {
@@ -686,7 +707,7 @@ fn clause(sess: &mut Session, c: &str) -> Vec<String> {
             r.flip = way.unwrap_or_else(|| usual_way(&r.genre, &mut dice));
         }
         r.flip_seed = dice.next();
-        did.push(format!("sample: {}", bare(&new)));
+        did.push(format!("sample: {}", crate::dig::plain(bare(&new))));
     }
     let added = old.is_none();
     // "vocal chops in the drop": there, and nowhere else
