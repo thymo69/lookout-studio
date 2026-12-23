@@ -66,7 +66,14 @@ fn bare(s: &str) -> &str {
 }
 
 fn kind_of(name: &str) -> Option<char> {
+    // Live calls the copy it plays backwards "… R"
+    let name = name.strip_suffix(" R").unwrap_or(name);
     LIBRARY.iter().find(|l| l.1.iter().any(|n| n.eq_ignore_ascii_case(name))).map(|l| l.0)
+}
+
+/// Is this sample somebody singing or talking?
+pub fn sings(sound: &str) -> bool {
+    kind_of(bare(sound)) == Some('v') || crate::dig::is_voice(bare(sound))
 }
 
 /// The kinds a take was going to flip, by the loop it had picked.

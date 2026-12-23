@@ -233,3 +233,10 @@ fn the_drop_tricks_do_what_they_say() {
     // the verse is left alone
     assert!(with("fakeout", "verse").iter().zip(band()).all(|(a, b)| a.notes == b.notes));
 }
+
+#[test]
+fn in_jungle_the_break_is_over_the_bass() {
+    assert!(level(Style::Jungle, "break") > level(Style::Jungle, "bass") && level(Style::Jungle, "bass") > level(Style::Jungle, "sub"));
+    // the balance of the rest stays
+    assert_eq!(["drums", "bass", "sub", "chords"].map(|p| level(Style::House, p)), [-12.0, -11.0, -11.0, -12.0]);
+}

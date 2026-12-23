@@ -589,7 +589,56 @@ pub fn melody(r: &Roll, spec: &Spec, bar: usize, chords: &BarChord) -> Vec<(u8, 
     out.into_iter().map(|(p, at, d)| (p as u8, at, d)).collect()
 }
 
-fn dance(s: Style) -> bool {
+/// A dance track's lead: a hook, not a tune. A few notes of the pentatonic scale close together,
+/// stated, left to ring, said again and closed. It stays put while the chords move, and only
+/// gives way where a long note would rub against one.
+pub fn hook(r: &Roll, spec: &Spec, bar: usize, chords: &BarChord) -> Vec<(u8, f32, f32)> {
+    let five: &[i32] = if r.mode.minor() { &[0, 3, 5, 7, 10] } else { &[0, 2, 4, 7, 9] };
+    let scale = spec.scale();
+    let steps: Vec<i32> = five.iter().copied().filter(|s| scale.iter().any(|x| *x as i32 == *s)).collect();
+    // the key note nearest the middle of the range
+    let mid = 70 - 4 * spec.dark.clamp(-2, 2) as i32;
+    let tonic = mid - 6 + (spec.root as i32 - (mid - 6)).rem_euclid(12);
+    let n = steps.len() as i32;
+    let key = |k: i32| tonic + 12 * k.div_euclid(n) + steps[k.rem_euclid(n) as usize];
+    let rub = |p: i32, at: f32| {
+        let c = if at >= 2.0 { chords.second.as_ref().unwrap_or(&chords.first) } else { &chords.first };
+        let pc = |q: i32| q.rem_euclid(12) as u8;
+        !c.contains(&pc(p)) && (c.contains(&pc(p + 1)) || c.contains(&pc(p - 1)))
+    };
+    // its shape: the take's motif, squeezed into three steps, at most four notes
+    let low = r.motif.iter().map(|m| m.2).min().unwrap_or(0) as i32;
+    let high = r.motif.iter().map(|m| m.2).max().unwrap_or(0) as i32;
+    let up = if r.treat == 3 { 1 } else { 0 };
+    let say: Vec<(i32, f32, f32)> = r.motif.iter().take(4).map(|&(at, dur, st)| {
+        let k = (st as i32 - low) * 2 / (high - low).max(2);
+        ((if r.treat == 1 { 2 - k } else { k }) - 1 + up, at, dur)
+    }).collect();
+    let v: Vec<(i32, f32, f32)> = match bar % 4 {
+        0 | 2 => say,
+        // it rings: nothing, or its last note once more
+        1 => say.last().filter(|_| r.answer % 2 == 1).map(|x| vec![(x.0, 0.0, 1.5)]).unwrap_or_default(),
+        // and closes, on the key note every other time
+        _ => {
+            let end = if (bar / 4) % 2 == 1 { 0 } else { say.first().map(|x| x.0).unwrap_or(0) };
+            vec![(end + 1, 0.0, 0.9), (end, 1.5, 2.2)]
+        }
+    };
+    let mut was: Option<i32> = None;
+    v.into_iter().map(|(k, at, dur)| {
+        let long = dur >= 0.9;
+        let k = if long && rub(key(k), at) { (if k > 0 { [k - 1, k + 1] } else { [k + 1, k - 1] }).into_iter().find(|j| !rub(key(*j), at)).unwrap_or(k) } else { k };
+        // some scales have a hole in them: no leap is wider than a fifth
+        let mut k = k;
+        while let Some(w) = was.filter(|w| (key(k) - w).abs() > 7) {
+            k += (w - key(k)).signum();
+        }
+        was = Some(key(k));
+        (key(k) as u8, at, if stabby(spec.style) { dur.min(0.4) } else { dur.min(4.0 - at) })
+    }).collect()
+}
+
+pub fn dance(s: Style) -> bool {
     matches!(s, Style::Jungle | Style::House | Style::DarkTechno | Style::Ebm | Style::Industrial | Style::Trap)
 }
 

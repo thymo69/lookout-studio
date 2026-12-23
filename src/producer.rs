@@ -560,7 +560,18 @@ pub fn sketch(spec: &Spec) -> Sketch {
         let open = roll.is_some_and(|r| r.voicing == 1);
         let played = if open { crate::theory::drop2(&v) } else { v.clone() };
         let played2 = v2.as_ref().map(|x| if open { crate::theory::drop2(x) } else { x.clone() });
-        let under = own.map(|o| o.bass).unwrap_or(pcs[0]);
+        // club bass: the dark styles sit on the key note and only step off it as a phrase ends, the
+        // others play the chord's own root (an inversion is a pianist's bass line)
+        let free = roll.is_some() && spec.prog.is_none() && spec.heard.is_none();
+        let still = free && matches!(spec.style, Style::Jungle | Style::DarkTechno | Style::Industrial | Style::Ebm);
+        let under = if still {
+            let far = (pcs[0] + 12 - spec.root) % 12;
+            if bar % 4 == 3 && [3, 8, 10].contains(&far) { pcs[0] } else { spec.root }
+        } else if free && crate::theory::dance(spec.style) {
+            pcs[0]
+        } else {
+            own.map(|o| o.bass).unwrap_or(pcs[0])
+        };
         let root_bass = 36 + under % 12; // C2..B2
         let root_bass = if root_bass > 43 { root_bass - 12 } else { root_bass };
         // the fifth, or over an inversion the chord's root above it
@@ -604,15 +615,16 @@ pub fn sketch(spec: &Spec) -> Sketch {
         let mut club: Option<Vec<(u8, f32, f32, u8)>> = None;
         let rolled = roll.and_then(|r| {
             let next = match &harmony {
+                _ if still => root_bass,
                 Some(h) => low(h[(bar + 1) % h.len()].bass),
                 None => root_bass,
             };
-            let to = second.as_ref().map(|s| low(s[0]));
+            let to = second.as_ref().filter(|_| !still).map(|s| low(s[0]));
             if r.bass >= crate::bass::FIRST {
                 let scale = |c: &[u8]| crate::harmony::over(spec.scale(), spec.root, c).iter().map(|x| (x + spec.root as i32).rem_euclid(12) as u8).collect::<Vec<u8>>();
                 let first = scale(&pcs);
                 let scales = [first.clone(), second.as_ref().map(|s| scale(s)).unwrap_or(first)];
-                club = crate::bass::line(r.bass, spec.seed, bar, spec.bars, &crate::bass::Under { root: root_bass, second: to, scales });
+                club = crate::bass::line(r.bass, spec.seed, bar, spec.bars, &crate::bass::Under { root: root_bass, second: to, still, scales });
             }
             crate::theory::bass_line(r.bass, low(spec.root), root_bass, to, &pcs, next, groove.as_ref().map(|g| &g.kick[..]).unwrap_or(&[]))
         });
@@ -644,7 +656,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
             Style::Synthwave => (0..8).map(|e| (if e % 2 == 1 { root_bass + 12 } else { root_bass }, e as f32 * 0.5, 0.4)).collect(),
         };
         // the style's own line follows a second chord too
-        let moved = second.as_ref().filter(|_| roll.is_some_and(|r| r.bass == 0)).map(|s| low(s[0]) as i32 - root_bass as i32).unwrap_or(0);
+        let moved = second.as_ref().filter(|_| !still && roll.is_some_and(|r| r.bass == 0)).map(|s| low(s[0]) as i32 - root_bass as i32).unwrap_or(0);
         for (p, at, dur) in line {
             let (p, dur) = if moved != 0 && at < 2.0 { (p, dur.min(2.0 - at)) } else if moved != 0 { ((p as i32 + moved) as u8, dur) } else { (p, dur) };
             bass.push(Note { pitch: p, start: t0 + sw(at), dur, vel: hum(&mut rng, 96, 6.0) });
@@ -869,10 +881,10 @@ pub fn sketch(spec: &Spec) -> Sketch {
         // flat second and the tritone-ish sixth), repeated, answered every other bar
         if let Some(r) = roll.filter(|_| spec.lead) {
             let now = crate::theory::BarChord { first: pcs.clone(), second: second.clone(), bass: under };
-            let mut tune = crate::theory::melody(r, spec, bar, &now);
+            let mut tune = if crate::theory::dance(spec.style) { crate::theory::hook(r, spec, bar, &now) } else { crate::theory::melody(r, spec, bar, &now) };
             // a bar picks up near where the last one left off: the whole bar moves an octave if
             // that joins them better and keeps it in range
-            if let (Some(was), Some(first)) = (lead.last().map(|n: &Note| n.pitch as i32), tune.first().map(|n| n.0 as i32)) {
+            if let (false, Some(was), Some(first)) = (crate::theory::dance(spec.style), lead.last().map(|n: &Note| n.pitch as i32), tune.first().map(|n| n.0 as i32)) {
                 let floor = 53 - 5 * spec.dark.clamp(-2, 2) as i32;
                 for by in [-12, 12] {
                     if (first - was).abs() > 7 && (first + by - was).abs() < (first - was).abs() && tune.iter().all(|n| (floor..=floor + 38).contains(&(n.0 as i32 + by))) {
@@ -1018,11 +1030,15 @@ pub fn sketch(spec: &Spec) -> Sketch {
                 }
             }
         }
-        // under a break the kit only keeps its kicks, softer: weight, not a second groove
+        // under a break the kit only keeps a kick or two a bar: weight, not a second groove
         drums.retain(|n| n.pitch == KICK);
-        for n in drums.iter_mut() {
-            n.vel = (n.vel as f32 * 0.8) as u8;
-        }
+        drums.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut last = f32::MIN;
+        drums.retain(|n| {
+            let keep = n.start - last > 1.4;
+            last = if keep { n.start } else { last };
+            keep
+        });
     }
     if spec.crash {
         drums.retain(|n| !(n.pitch == CRASH && n.start < 0.05));
@@ -1747,6 +1763,12 @@ fn undrown(d: &Daw, track: usize, part: &str, devs: &[String]) {
         let Ok([names, now, lo, hi]) = <[_; 4]>::try_from(d.run(b)) else { continue };
         let (Ok(names), Ok(now), Ok(lo), Ok(hi)) = (names, now, lo, hi) else { continue };
         let at = |v: &[Arg], k: usize| v.get(k).and_then(|a| a.as_f32());
+        // what goes into a room is 250 Hz to 6 kHz: low notes ringing on are mud
+        for (name, v) in [("In LowCut On", 1.0), ("In Filter Freq", 0.543), ("In Filter Width", 0.48)] {
+            if let Some(k) = names.iter().position(|x| x.as_str() == Some(name)) {
+                let _ = d.send("/live/device/set/parameter/value", &[Arg::Int(track as i32), Arg::Int(i as i32), Arg::Int(k as i32 - 2), Arg::Float(v)]);
+            }
+        }
         for (k, _) in names.iter().enumerate().filter(|n| n.1.as_str().is_some_and(|x| x.ends_with("Dry/Wet"))) {
             if let (Some(v), Some(l), Some(h)) = (at(&now, k), at(&lo, k), at(&hi, k)) {
                 if h > l && (v - l) / (h - l) > 0.9 {
@@ -2348,7 +2370,7 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
     }
     // effects after the instrument
     if instruments && !devs.is_empty() {
-        let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") || part == "sub" { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part)).unwrap_or(fx(s.style, part)) };
+        let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") || part == "sub" || part == "bass" && devs.first().is_some_and(|x| crate::dig::ours(x)) { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part)).unwrap_or(fx(s.style, part)) };
         let same = devs.iter().filter(|x| is_our_fx(x) && !crate::engineer::is_desk(x)).map(|x| x.to_lowercase()).eq(want.iter().map(|x| x.to_lowercase()));
         if !same && fx_on(d, track, &devs, want).is_ok() {
             devs = devices(d, track);
@@ -2414,6 +2436,19 @@ pub(crate) fn finished(sess: &Session) -> Sketch {
         }
     }
     crate::engineer::play(&spec, kind_word(&sess.section()), &mut sk.parts);
+    // (before the fills, which are everyone's)
+    if sess.push < 2 {
+        let dance = crate::theory::dance(spec.style);
+        // a loop with chords of its own doesn't need the pad under it in a drop; a voice does
+        let alone = dance && is_peak(kind_word(&sess.section())) && !crate::flip::sample(&spec).is_some_and(crate::flip::sings);
+        take_turns(&mut sk.parts, sk.spec.bars, dance, alone);
+    }
+    let stab = spec.roll.as_ref().and_then(|r| r.sounds.get("chords")).is_some_and(|x| x.starts_with("mine:"));
+    if !stab && sk.parts.iter().any(|p| p.name == "bass" && !p.notes.is_empty()) {
+        if let Some(p) = sk.parts.iter_mut().find(|p| p.name == "chords") {
+            p.notes = off_the_bass(&p.notes);
+        }
+    }
     if let Some((kind, next)) = &sess.ending {
         let beats = sk.spec.bars as f32 * 4.0;
         let (fb, fparts) = transition(&sk.spec, kind, next);
@@ -2423,13 +2458,6 @@ pub(crate) fn finished(sess: &Session) -> Sketch {
                 p.notes.retain(|n| n.start < from);
                 p.notes.extend(f.notes.iter().map(|n| Note { start: n.start + from, ..*n }));
             }
-        }
-    }
-    // a long drop opens up halfway: the vocal hook has the first eight bars, the lead joins after
-    let kind = kind_word(&sess.section());
-    if is_peak(kind) && crate::theory::club(spec.style) && sk.spec.bars >= 12 && sk.parts.iter().any(|p| p.name == crate::flip::PART && !p.notes.is_empty()) {
-        for p in sk.parts.iter_mut().filter(|p| p.name == "lead") {
-            p.notes.retain(|n| n.start >= 32.0);
         }
     }
     // a section told to go harder or softer is played that way too
@@ -2460,6 +2488,53 @@ pub(crate) fn finished(sess: &Session) -> Sketch {
     sk
 }
 
+/// One voice in front at a time: where a tune and a flipped sample share a section, they trade
+/// phrases. A dance track opens on the sample, a song on its tune.
+fn take_turns(parts: &mut [Part], bars: usize, sample_first: bool, sample_alone: bool) {
+    let plays = |n: &str| parts.iter().any(|p| p.name == n && !p.notes.is_empty());
+    if bars < 8 || !plays("lead") || !plays(crate::flip::PART) {
+        return;
+    }
+    let phrase = if bars >= 16 { 32.0 } else { 16.0 };
+    for p in parts.iter_mut().filter(|p| p.name == "lead" || p.name == crate::flip::PART) {
+        let first = (p.name == "lead") != sample_first;
+        p.notes.retain(|n| ((n.start + 0.05) / phrase) as usize % 2 == !first as usize);
+    }
+    if sample_alone && sample_first {
+        for p in parts.iter_mut().filter(|p| p.name == "chords") {
+            p.notes.retain(|n| ((n.start + 0.05) / phrase) as usize % 2 == 1);
+        }
+    }
+}
+
+/// Chords with a bass under them: a big chord leaves the root to it, and nothing sits below A3
+/// where held notes turn to mud, unless moving it up would rub.
+fn off_the_bass(notes: &[Note]) -> Vec<Note> {
+    let mut v = notes.to_vec();
+    v.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    let mut out: Vec<Note> = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let n = v[i..].iter().take_while(|x| x.start - v[i].start < 0.06).count();
+        let mut c = v[i..i + n].to_vec();
+        if c.len() > 3 {
+            let on = |pc: u8| c.iter().any(|x| x.pitch % 12 == pc % 12);
+            if let Some(k) = (0..c.len()).find(|k| on(c[*k].pitch + 7) && (on(c[*k].pitch + 3) || on(c[*k].pitch + 4))) {
+                c.remove(k);
+            }
+        }
+        for k in 0..c.len() {
+            let up = c[k].pitch + 12;
+            if c[k].pitch < 57 && c.iter().all(|x| x.pitch.abs_diff(up) > 1) {
+                c[k].pitch = up;
+            }
+        }
+        out.extend(c);
+        i += n;
+    }
+    out
+}
+
 /// The most slices a Simpler plays: one a key, from 36 up.
 const SLICES: i32 = 92;
 
@@ -2474,7 +2549,8 @@ pub fn sub_under(spec: &Spec, sound: Option<&str>) -> bool {
     }
     let sound = sound.or(r.sounds.get("bass").map(|x| x.as_str())).unwrap_or("");
     let name = sound.split_once(':').map(|x| x.1).unwrap_or(sound);
-    let deep = ["Sub", "808"].iter().any(|w| name.contains(w)) || crate::ears::known().heard.get(name).is_some_and(|p| p.bright < 600.0);
+    // (the artist's own basses are picked for theirs)
+    let deep = sound.starts_with("mine:") || ["Sub", "808"].iter().any(|w| name.contains(w)) || crate::ears::known().heard.get(name).is_some_and(|p| p.bright < 600.0);
     !deep
 }
 
@@ -2949,7 +3025,8 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
             &["bass", "break"]
         }
         "chorus" | "drop" => {
-            s.energy = (s.energy + 1).min(2);
+            // the lift comes from who plays; every pattern at its busiest is asked for, not a habit
+            s.energy = (s.energy + 1).min(s.energy.max(1));
             s.lead = true;
             s.seed = s.seed.wrapping_add(17);
             &[]
@@ -2981,7 +3058,7 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
         }
         "solo" => {
             s.lead = true;
-            s.energy = (s.energy + 1).min(2);
+            s.energy = (s.energy + 1).min(s.energy.max(1));
             s.seed = s.seed.wrapping_add(29);
             &[]
         }
@@ -4201,6 +4278,54 @@ mod tests {
         assert!(sketch(&drop).parts[0].notes.iter().any(|n| n.pitch == CRASH && n.start == 0.0));
         let (intro, _) = section_spec(&spec, "intro");
         assert!(!sketch(&intro).parts[0].notes.iter().any(|n| n.pitch == CRASH && n.start == 0.0));
+    }
+
+    #[test]
+    fn club_music_has_a_bass_that_sits_and_a_hook_that_repeats() {
+        for seed in 0..40u64 {
+            let mut spec = crate::studio::compose("make a jungle song", true, &crate::sky::now(), &[]).spec;
+            (spec.seed, spec.bars, spec.lead) = (spec.seed ^ seed, 8, true);
+            spec.roll.as_mut().unwrap().wabi = false;
+            let sk = sketch(&spec);
+            let of = |p: &str| &sk.parts.iter().find(|x| x.name == p).unwrap().notes;
+            // the longest-sounding note of the bass is the key note, by far
+            let all: f32 = of("bass").iter().map(|n| n.dur).sum();
+            let home: f32 = of("bass").iter().filter(|n| n.pitch % 12 == spec.root).map(|n| n.dur).sum();
+            assert!(home / all > 0.5, "{home} of {all}");
+            // the hook: no wide leaps, not a stream of notes, and it comes back
+            let lead = of("lead");
+            assert!(!lead.is_empty() && lead.len() <= 28, "{}", lead.len());
+            let same = |w: &[Note]| (w[0].start + 0.05) as usize / 4 == (w[1].start + 0.05) as usize / 4;
+            assert!(lead.windows(2).all(|w| w[0].pitch.abs_diff(w[1].pitch) <= if same(w) { 7 } else { 12 }), "{:?}", lead.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>());
+            let bar = |b: f32| lead.iter().filter(|n| (b * 4.0 - 0.05..b * 4.0 + 3.95).contains(&n.start)).map(|n| n.pitch % 12).collect::<Vec<_>>();
+            assert_eq!(bar(0.0).len(), bar(2.0).len());
+        }
+    }
+
+    #[test]
+    fn a_song_leaves_room() {
+        for seed in 0..30u64 {
+            for words in ["make a jungle song", "make a house song", "make a pop song"] {
+                let mut spec = crate::studio::compose(words, true, &crate::sky::now(), &[]).spec;
+                spec.seed ^= seed;
+                let sess = Session::new(spec.clone(), 0);
+                let plan = song_plan(&spec);
+                for i in 0..plan.len() {
+                    let s = finished(&section_session(&sess, &plan, i, i));
+                    let of = |p: &str| s.parts.iter().find(|x| x.name == p).map(|x| x.notes.clone()).unwrap_or_default();
+                    // (the last two bars belong to the fill)
+                    let end = s.spec.bars as f32 * 4.0 - 8.0;
+                    let bars = |p: &str| of(p).iter().filter(|n| n.start < end).map(|n| (n.start + 0.05) as usize / 4).collect::<std::collections::BTreeSet<_>>();
+                    if s.spec.bars >= 8 && plan[i].push < 2 {
+                        assert!(bars("lead").is_disjoint(&bars("sample")), "{words}: {}", plan[i].kind);
+                    }
+                }
+            }
+        }
+        let n = |pitch, start| Note { pitch, start, dur: 1.0, vel: 90 };
+        // Bbm7 low down: the root goes to the bass, the low F goes up
+        let c = off_the_bass(&[n(53, 0.0), n(56, 0.0), n(58, 0.0), n(61, 0.0)]);
+        assert_eq!(c.iter().map(|x| x.pitch).collect::<Vec<_>>(), [65, 68, 61]);
     }
 
     #[test]

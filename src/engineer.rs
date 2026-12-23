@@ -58,10 +58,10 @@ pub fn plan(style: Style, part: &str) -> Strip {
         // the box out of the kit
         "drums" => Strip { low: if kick { 1.5 } else { -1.0 }, mid: -2.0, mid_hz: 400.0, high: 1.0, ..flat },
         // the break leaves the bottom to the kick
-        "sample" => Strip { cut: true, low: -3.0, mid: -1.5, mid_hz: 400.0, high: 1.0, ..flat },
-        "break" => Strip { cut: true, low: -2.0, mid: -1.5, mid_hz: 350.0, high: 1.0, ..flat },
+        "sample" => Strip { cut: true, low: -3.0, mid: -3.0, mid_hz: 350.0, high: 1.0, ..flat },
+        "break" => Strip { cut: true, low: -3.0, mid: -2.5, mid_hz: 300.0, high: 1.0, ..flat },
         "bass" => Strip { low: if kick { -1.5 } else { 1.5 }, mid: -2.0, mid_hz: 300.0, mono: true, ..flat },
-        "chords" => Strip { cut: true, low: -3.0, mid: -2.5, mid_hz: 350.0, width: 1.15, ..flat },
+        "chords" => Strip { cut: true, low: -5.0, mid: -4.0, mid_hz: 300.0, width: 1.15, ..flat },
         // the tune a little forward, where the ear is keenest
         _ => Strip { cut: true, low: -4.0, mid: 1.5, mid_hz: 2500.0, ..flat },
     };
@@ -76,6 +76,8 @@ pub fn plan(style: Style, part: &str) -> Strip {
         (Industrial | Ebm | DarkTechno, "bass") => (s.mid, s.mid_hz) = (2.0, 900.0),
         // an 808 needs its harmonics to be heard on a phone
         (Trap | HipHop, "bass") => (s.mid, s.mid_hz) = (1.5, 800.0),
+        // a break up front, without its box
+        (Jungle, "break") => (s.mid, s.mid_hz) = (-4.0, 220.0),
         // pads are the whole picture: leave their body
         (Ambient, "chords") => (s.low, s.mid, s.width) = (-1.5, -1.0, 1.35),
         (Synthwave, "chords") => s.width = 1.3,
@@ -90,6 +92,11 @@ pub fn strip(sess: &Session, part: &str) -> Strip {
     // with a sub under it the bass sound leaves the bottom alone
     if part == "bass" && !sess.deck && producer::sub_under(&sess.spec, sess.sounds.get("bass").map(|x| x.as_str())) {
         s.low = -4.0;
+    }
+    // a bass sample was mixed by whoever made it
+    let own = sess.sounds.get("bass").or(sess.spec.roll.as_ref().and_then(|r| r.sounds.get("bass"))).is_some_and(|x| x.starts_with("mine:"));
+    if part == "bass" && own {
+        s = Strip { cut: false, low: 0.0, mid: 0.0, high: 0.0, ..s };
     }
     let d = sess.desk.get(part).copied().unwrap_or([0.0; 4]);
     s.low = (s.low + d[0]).clamp(-15.0, 9.0);
@@ -118,6 +125,9 @@ fn wants_width(part: &str) -> bool {
 /// fader. How loud a part's sound should be at the source, in dB.
 pub fn level(style: Style, part: &str) -> f32 {
     match part {
+        // jungle is its break: the bass and the sub stay under it
+        "bass" if style == Style::Jungle => -13.0,
+        "sub" if style == Style::Jungle => -17.5,
         "drums" => -12.0,
         "bass" => -11.0,
         "sub" => -11.0,
@@ -125,7 +135,7 @@ pub fn level(style: Style, part: &str) -> f32 {
         "sample" => -8.0,
         // the break is the drums in jungle, a texture behind them elsewhere
         "break" => match style {
-            Style::Jungle => -14.0,
+            Style::Jungle => -12.0,
             Style::HipHop | Style::Lofi | Style::Trap => -18.0,
             _ => -20.0,
         },
@@ -319,6 +329,8 @@ fn pool(style: Style, family: u8) -> &'static [&'static str] {
         (1, _) => &["ghosts", "lifts", "cross"],
         (2, Ambient | WitchHouse) => &["echo"],
         (2, Lofi | HipHop) => &["echo", "answer"],
+        // a hook stays bare
+        (2, s) if crate::theory::dance(s) => &["answer"],
         (2, _) => &["echo", "octave", "third", "answer"],
         (4 | 5, House | DarkTechno | Ebm | Industrial | Jungle | Trap) => {
             // (trap and dubstep are in half time already)

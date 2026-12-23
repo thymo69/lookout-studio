@@ -174,3 +174,41 @@ fn from_the_real_library() {
     }
     println!("of 60 breaks: {kicks} with kicks, {snares} with snares, {breaks} start on a kick");
 }
+
+/// `LOOKOUT_INDEX=… cargo test --release basses_from_the_real -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn basses_from_the_real_library() {
+    let lib = samples::known();
+    let mut spec = parse_request("jungle");
+    crate::theory::roll_music(&mut spec, "jungle", String::new(), None, &Default::default(), &[], &mut Rand(3));
+    for kind in [crate::bass::REESE, crate::bass::ROLLING] {
+        spec.roll.as_mut().unwrap().bass = kind;
+        let v: std::collections::BTreeSet<String> = (0..60).filter_map(|n| pick_from(&lib, &spec, "bass", &[], &[], &mut Rand(n * 91 + 1))).map(|s| plain(&s)).collect();
+        println!("{}: {v:?}", crate::bass::name(kind));
+        assert!(!v.is_empty() && !v.iter().any(|s| s.to_lowercase().contains("stab")));
+    }
+}
+
+#[test]
+fn a_bass_is_low_and_one_note() {
+    let dir = std::env::temp_dir().join(format!("lookout-deep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |name: &str, hz: &dyn Fn(f32) -> f32| {
+        let file = dir.join(format!("{name}.wav"));
+        let mut w = hound::WavWriter::create(&file, hound::WavSpec { channels: 1, sample_rate: 44100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).unwrap();
+        let mut at = 0.0f32;
+        for i in 0..66150 {
+            at += hz(i as f32 / 44100.0) / 44100.0;
+            w.write_sample(((at * std::f32::consts::TAU).sin() * 12000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        Item { path: file.to_string_lossy().replace('\\', "/"), kind: "bass".into(), secs: 1.5, ..Default::default() }
+    };
+    assert!(deep(&make("sub", &|_| 55.0)));
+    // tuned by its pitch, even when its overtones look like a chord
+    let odd = Item { kind: "bass".into(), pitch: Some(39.4), key: Some((3, Some(false))), triad: 0.72, ..Default::default() };
+    assert!((tuning(&odd) - 2060.0).abs() < 1.0);
+    assert!(!deep(&make("stab", &|_| 440.0)));
+    assert!(!deep(&make("phrase", &|t| if t < 0.7 { 55.0 } else { 73.4 })));
+}

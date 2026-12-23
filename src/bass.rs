@@ -76,6 +76,9 @@ pub struct Under {
     pub root: u8,
     /// from beat 3
     pub second: Option<u8>,
+    /// the line sits on one note while the chords move over it: no semitone neighbours, and it
+    /// only turns at the end of eight bars
+    pub still: bool,
     /// the scale each half bends to, as pitch classes
     pub scales: [Vec<u8>; 2],
 }
@@ -110,6 +113,9 @@ pub fn line(kind: u8, seed: u64, bar: usize, bars: usize, u: &Under) -> Option<V
         near.iter().map(|d| r + d).find(|p| s.contains(&(p.rem_euclid(12) as u8))).unwrap_or(r)
     };
     let at = |c: char, t: f32| match c {
+        // (root, fifth, third in a row is a chord spelled out: a jingle)
+        '5' | '3' | 's' | 'u' if u.still && t == 0.0 => root(t) as i32,
+        's' | '3' if u.still => step(t, &[-2, -1, -3]),
         '8' => root(t) as i32 + 12,
         '5' => step(t, &[7, 6, 8]),
         '3' => step(t, &[3, 4, 2]),
@@ -140,7 +146,7 @@ pub fn line(kind: u8, seed: u64, bar: usize, bars: usize, u: &Under) -> Option<V
     }
     // the take's own accents: a few of the plain roots move, the rhythm stays. The same few every
     // time, so it's a riff of its own and not the pattern off the shelf
-    let own: Vec<(usize, u8)> = (0..r.below(4)).map(|_| (r.below(32), r.pick(b"885u5s3"))).collect();
+    let own: Vec<(usize, u8)> = (0..r.below(4)).map(|_| (r.below(32), r.pick(if u.still { b"8881118" } else { b"885u5s3" }))).collect();
     let made_up = if l.bars.is_empty() { made(kind, &mut r) } else { String::new() };
     let p: &[u8] = if l.bars.is_empty() { made_up.as_bytes() } else { r.pick(l.bars).as_bytes() };
     let mut steps = p[(bar % 2) * 16..(bar % 2) * 16 + 16].to_vec();
@@ -151,7 +157,7 @@ pub fn line(kind: u8, seed: u64, bar: usize, bars: usize, u: &Under) -> Option<V
         }
     }
     // every fourth bar the end of the line turns: its last beat says something else
-    if bar % 4 == 3 && bar + 1 < bars {
+    if bar % if u.still { 8 } else { 4 } == if u.still { 7 } else { 3 } && bar + 1 < bars {
         let clear = matches!(kind, GALLOP | OFFBEAT | ROLLING | RUMBLE);
         let turn: [&[u8]; 4] = if clear { [b".8.5", b".185", b"..81", b".u18"] } else { [b"8.5.", b"1.8s", b"..81", b"u.18"] };
         steps[12..].copy_from_slice(turn[(r.below(4) + bar / 4) % 4]);
@@ -270,9 +276,20 @@ pub fn suits(style: crate::producer::Style, craft: Option<&'static [u8]>) -> &'s
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_still_bass_opens_every_bar_on_its_note() {
+        for kind in FIRST..FIRST + LINES.len() as u8 {
+            for (seed, bar) in (0..20u64).flat_map(|s| (0..8).map(move |b| (s, b))) {
+                let u = Under { still: true, ..under() };
+                let l = line(kind, seed, bar, 8, &u).unwrap();
+                assert!(l.iter().filter(|n| n.1 == 0.0).all(|n| n.0 % 12 == u.root % 12), "{} {seed} {bar}", name(kind));
+            }
+        }
+    }
+
     fn under() -> Under {
         let c_minor: Vec<u8> = vec![0, 2, 3, 5, 7, 8, 10];
-        Under { root: 36, second: None, scales: [c_minor.clone(), c_minor] }
+        Under { root: 36, second: None, still: false, scales: [c_minor.clone(), c_minor] }
     }
 
     #[test]

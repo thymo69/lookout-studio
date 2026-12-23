@@ -38,6 +38,10 @@ pub fn plain(name: &str) -> String {
     name.split_whitespace().filter(|w| id_in(w).is_none()).collect::<Vec<_>>().join(" ")
 }
 
+pub fn is_voice(name: &str) -> bool {
+    id_in(name).is_some_and(|id| samples::known().iter().any(|i| i.kind == "vocal" && i.id() == id))
+}
+
 /// Some text with the ids taken out.
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -241,6 +245,7 @@ fn pick(spec: &Spec, part: &str, voices: &[char], used: &[String], r: &mut Rand)
 }
 
 fn pick_from(items: &[Item], spec: &Spec, part: &str, voices: &[char], used: &[String], r: &mut Rand) -> Option<String> {
+    let long = spec.roll.as_ref().is_some_and(|r| [crate::bass::REESE, crate::bass::WARP, crate::bass::SLIDE, crate::bass::WOBBLE].contains(&r.bass));
     let genre = spec.roll.as_ref().map(|r| r.genre.as_str()).unwrap_or("");
     let w = wants(spec.style, genre);
     let good = items.iter().filter(|i| samples::usable(i));
@@ -269,13 +274,50 @@ fn pick_from(items: &[Item], spec: &Spec, part: &str, voices: &[char], used: &[S
         }).collect(),
         // one clear note, held long enough to play
         "lead" => items.iter().filter(|i| (samples::usable(i) && ["stab", "keys"].contains(&i.kind.as_str()) || i.tags.iter().any(|t| t == "chip")) && (0.12..4.0).contains(&i.secs) && i.triad <= 0.7 && i.pitch.is_some_and(|p| (46.0..80.0).contains(&p)) && !samples::is_loop(&i.kind)).map(|i| (i, suits(&i.tags, w))).collect(),
-        "bass" => good.filter(|i| i.kind == "bass" && (0.3..5.0).contains(&i.secs) && i.grid < 0.5 && i.pitch.is_some_and(|p| (23.0..52.0).contains(&p))).map(|i| (i, suits(&i.tags, w))).collect(),
+        // a real bass that can hold its note: a rave stab called "bass" is still a stab
+        "bass" => good.filter(|i| i.kind == "bass" && i.sure > 0.99 && !i.path.to_lowercase().contains("stab") && (if long { 1.2 } else { 0.6 }..5.0).contains(&i.secs) && i.grid < 0.5 && i.pitch.is_some_and(|p| {
+            // close to where the line sits, or it stops sounding like itself
+            let home = if spec.root > 7 { 24.0 } else { 36.0 } + spec.root as f32;
+            (-5.0..=7.0).contains(&(home - p))
+        })).map(|i| (i, suits(&i.tags, w))).collect(),
         // a chord in one hit: its colour has to be the song's
         "chords" => good.filter(|i| i.kind == "stab" && (0.15..1.6).contains(&i.secs) && i.triad > 0.7 && i.key.is_some_and(|k| k.1 == Some(spec.minor))).map(|i| (i, suits(&i.tags, w))).collect(),
         _ => Vec::new(),
     };
-    let i = draw(v, used, r)?;
+    let mut v = v;
+    let i = loop {
+        let i = draw(v.clone(), used, r)?;
+        if part != "bass" || deep(i) {
+            break i;
+        }
+        v.retain(|x| x.0.id() != i.id());
+    };
     Some(if part == "break" { format!("{} at {:.0} {}", tidy(i.name()), spec.bpm, i.id()) } else { label(i) })
+}
+
+/// A bass that can carry a line alone: most of it is low, and it is one note, not a phrase.
+fn deep(i: &Item) -> bool {
+    let Ok((x, sr)) = read(i) else { return false };
+    // the bass is played in mono: a wide one that cancels itself out there is no use
+    let wide = x.iter().map(|f| (f[0] * f[0] + f[1] * f[1]) / 2.0).sum::<f32>();
+    if x.iter().map(|f| ((f[0] + f[1]) / 2.0).powi(2)).sum::<f32>() < 0.75 * wide {
+        return false;
+    }
+    let x: Vec<f32> = x.iter().map(|f| (f[0] + f[1]) / 2.0).collect();
+    let small = |to: f32| {
+        let k = (sr / to) as usize;
+        (x.chunks(k).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect::<Vec<f32>>(), sr / k as f32)
+    };
+    let power = |v: &[f32]| v.iter().map(|s| s * s).sum::<f32>() / v.len().max(1) as f32;
+    // averaging down to 400 a second leaves what is under about 150 Hz
+    if power(&small(400.0).0) < 0.5 * power(&x) {
+        return false;
+    }
+    let (low, r) = small(2750.0);
+    let top = power(&low);
+    let notes: Vec<f32> = low.chunks_exact((r * 0.2) as usize).filter(|w| power(w) > top * 0.1).filter_map(|w| crate::live::yin(w, r, 25.0, 250.0)).map(|p| crate::live::hz_to_midi(p.0)).collect();
+    let Some(first) = notes.first() else { return false };
+    notes.iter().all(|n| ((n - first + 6.0).rem_euclid(12.0) - 6.0).abs() < 1.0)
 }
 
 /// What `flip` calls it: a voice, keys, a synth, percussion.
@@ -646,7 +688,7 @@ pub fn ready(d: &Daw, track: usize, part: &str, name: &str) -> anyhow::Result<()
 
 /// How far key 60 is from middle C with this sample, in cents.
 fn tuning(i: &Item) -> f32 {
-    match (i.pitch.filter(|_| i.triad <= 0.7), i.key) {
+    match (i.pitch.filter(|_| i.triad <= 0.7 || i.kind == "bass"), i.key) {
         (Some(p), _) => (60.0 - p) * 100.0,
         (None, Some((k, _))) => if k > 6 { (12 - k) as f32 * 100.0 } else { k as f32 * -100.0 },
         _ => 0.0,
@@ -679,10 +721,10 @@ pub fn load(d: &Daw, track: usize, name: &str) -> anyhow::Result<String> {
 /// How loud the copy is, for the desk.
 pub fn level(name: &str) -> Option<f32> {
     id_in(name)?;
-    // what a normal velocity takes off
-    const TOUCH: f32 = 2.0;
+    // what a normal velocity takes off; a bass holds its loudest, so it weighs more than a hit
+    let touch = if samples::known().iter().any(|i| i.kind == "bass" && Some(i.id()) == id_in(name).map(Into::into)) { 0.0 } else { 2.0 };
     let (x, sr) = crate::breaks::read_audio(&stage(name).ok()?).ok()?;
-    Some(-TOUCH + if tempo_in(name).is_none() { 20.0 * x.chunks((sr / 200.0) as usize).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).fold(1e-5, f32::max).log10() } else { crate::ears::loudness(&x, sr) })
+    Some(-touch + if tempo_in(name).is_none() { 20.0 * x.chunks((sr / 200.0) as usize).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).fold(1e-5, f32::max).log10() } else { crate::ears::loudness(&x, sr) })
 }
 
 /// A hit that is a whole chord plays each chord as one key, its root: the sampler's way.

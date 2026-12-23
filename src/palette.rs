@@ -262,6 +262,8 @@ fn fit(name: &str, fam: Family, t: Traits, part: &str, a: &Ask, real_genre: bool
         ("chords", Pluck) if t.real => 1.5,
         ("lead", Lead) => if matches!(a.style, Lofi | Ambient | HipHop) { 1.0 } else { 3.0 },
         ("lead", Mallet | Pluck | Wind) => 2.5,
+        // a brass hook over a club beat is a joke unless somebody asks for it
+        ("lead", Brass) if crate::theory::dance(a.style) => -2.0,
         ("lead", Keys | Brass | SynthKeys) => 1.8,
         ("lead", Strings) => 1.2,
         _ => return f32::MIN,
