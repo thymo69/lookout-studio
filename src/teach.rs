@@ -357,7 +357,10 @@ pub fn answer(q: &str, sess: &Session, at: Option<f32>) -> String {
         let on = |p: &str| sess.sounds.get(p).or(sounds.get(p)).map(|x| x.split_once(':').map(|y| y.1).unwrap_or(x).to_string());
         for (p, why) in [("bass", "holds the floor"), ("chords", "fills the middle"), ("lead", "says the tune, so it has to cut through")] {
             if let Some(n) = on(p) {
-                out.push(format!("{n} on the {p}: it {why}."));
+                let sound = sess.sounds.get(p).or(sounds.get(p)).map(|x| x.as_str()).unwrap_or("");
+                let kind = if sound.starts_with("mine:") { "one of your samples" } else { "an instrument" };
+                let because = crate::dig::why(&s, p, sound).filter(|_| !sess.sounds.contains_key(p)).map(|w| format!(" It's {kind} because: {w}.")).unwrap_or_default();
+                out.push(crate::dig::clean(&format!("{n} on the {p}: it {why}.{because}")));
             }
         }
         if out.is_empty() {

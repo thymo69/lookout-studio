@@ -235,6 +235,8 @@ pub struct Ask<'a> {
     pub stabs: bool,
     /// the genre's own instruments (its reference point for played or electronic)
     pub genre: &'a [&'a str],
+    /// the bass line (`bass::LINES`)
+    pub bass: u8,
     /// names used in recent takes
     pub used: &'a [String],
     /// what the sounds measured like
@@ -247,6 +249,29 @@ pub struct Ask<'a> {
 fn library() -> &'static [(&'static str, Family, Traits)] {
     static ALL: std::sync::OnceLock<Vec<(&'static str, Family, Traits)>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| LIBRARY.iter().flat_map(|(f, ns)| ns.iter().map(move |n| (*n, *f, traits(n, *f)))).collect())
+}
+
+/// What a bass line asks of its sound: long notes need one that moves by itself, an acid line a
+/// filter that squeals, a log drum the drum.
+pub fn plays_line(name: &str, line: u8) -> f32 {
+    use crate::bass::{ACID, LOG, REESE, SLIDE, WARP, WOBBLE};
+    let n = name.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| n.contains(x));
+    let wanted: &[&str] = match line {
+        REESE | WARP => &["reese", "growl", "neurolog", "morphed", "wash", "chorus", "formant", "throat", "stretch"],
+        WOBBLE => &["wob", "wub", "womp", "wonk", "growl", "talking", "throat", "formant"],
+        SLIDE => &["808", "glide", "slid"],
+        ACID => &["303", "acid", "rezo", "sync"],
+        LOG => &["log drum", "knock"],
+        _ => return 0.0,
+    };
+    if has(wanted) {
+        3.0
+    } else if matches!(line, REESE | WARP | WOBBLE) && has(&["pluck", "pick", "slap", "knock", "upright", "piano"]) {
+        -3.0
+    } else {
+        0.0
+    }
 }
 
 /// How well a sound suits a part, given the parts chosen before it.
@@ -294,6 +319,9 @@ fn fit(name: &str, fam: Family, t: Traits, part: &str, a: &Ask, real_genre: bool
     // how it's played: held chords need a sound that holds, stabs one that lets go
     if part == "chords" {
         s += if a.stabs { -1.2 * t.hold as f32 } else { 1.2 * t.hold as f32 };
+    }
+    if part == "bass" {
+        s += plays_line(name, a.bass);
     }
     // the rest of the band: a melody over pads should speak, over stabs it can sing; two parts
     // from one family blur together
@@ -418,7 +446,7 @@ mod tests {
 
     fn ask(style: Style) -> Ask<'static> {
         static NONE: std::sync::LazyLock<(crate::ears::Ears, crate::taste::Taste)> = std::sync::LazyLock::new(Default::default);
-        Ask { style, dark: 0, energy: 0, wabi: false, stabs: false, genre: &[], used: &[], ears: &NONE.0, taste: &NONE.1 }
+        Ask { style, dark: 0, energy: 0, wabi: false, stabs: false, genre: &[], bass: 0, used: &[], ears: &NONE.0, taste: &NONE.1 }
     }
 
     /// The traits of 200 picks.

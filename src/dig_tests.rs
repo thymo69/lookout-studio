@@ -102,7 +102,7 @@ fn takes_use_them_unless_told_not_to() {
         roll_from(&lib, &mut spec, words, &Default::default(), &[]);
         spec.roll.as_ref().unwrap().sounds.get("break").is_some_and(|s| s.starts_with("mine:"))
     }).count();
-    assert!((15..40).contains(&used("jungle at 165")));
+    assert!(used("jungle at 165") >= 30);
     assert_eq!(used("jungle at 165 with my breaks"), 40);
     assert_eq!(used("jungle at 165, stock sounds"), 0);
 }
@@ -211,4 +211,66 @@ fn a_bass_is_low_and_one_note() {
     assert!((tuning(&odd) - 2060.0).abs() < 1.0);
     assert!(!deep(&make("stab", &|_| 440.0)));
     assert!(!deep(&make("phrase", &|t| if t < 0.7 { 55.0 } else { 73.4 })));
+}
+
+#[test]
+fn the_part_decides_between_a_sample_and_a_synth() {
+    let roll = |words: &str| {
+        let mut spec = parse_request(words);
+        crate::theory::roll_music(&mut spec, words, String::new(), None, &Default::default(), &[], &mut Rand(3));
+        spec
+    };
+    let mut spec = roll("jungle");
+    let lean = |spec: &mut Spec, line: u8| {
+        spec.roll.as_mut().unwrap().bass = line;
+        leaning(spec, "bass").0
+    };
+    assert!(lean(&mut spec, crate::bass::REESE) < 0.25, "a long note has to move");
+    assert!(lean(&mut spec, crate::bass::OFFBEAT) > 0.6, "a short one can be a hit");
+    assert_eq!(leaning(&spec, "chords").0, 0.0, "jungle holds its chords");
+    // stabs: one shape can be a recording, several can't
+    let mut spec = roll("house");
+    let r = spec.roll.as_mut().unwrap();
+    (r.color, r.sevenths, r.pace, r.comp, r.cadence, r.to) = (0, false, 0, 0, 0, 0);
+    let (one, two) = if r.mode.minor() { ("i i i i", "i bVI iv bVII") } else { ("I I I I", "I vi IV ii") };
+    r.prog = one.into();
+    let same = leaning(&spec, "chords").0;
+    spec.roll.as_mut().unwrap().prog = two.into();
+    assert!(same > leaning(&spec, "chords").0 + 0.15);
+    // and it says so
+    let r = spec.roll.as_mut().unwrap();
+    r.bass = crate::bass::OFFBEAT;
+    r.sounds.insert("bass".into(), "mine:Thing x1a2b3c4d".into());
+    assert!(whys(&spec).unwrap().contains("a sample for the bass (short notes"));
+}
+
+/// What each genre ends up with: `LOOKOUT_INDEX=… cargo test --release who_plays_what -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn who_plays_what() {
+    let t0 = std::time::Instant::now();
+    let parts = ["drums", "break", "sample", "bass", "chords", "lead"];
+    for words in ["jungle", "a uk garage song", "a house song", "hardstyle", "a boom bap beat", "a trap beat", "dubstep", "dark techno", "a synthwave song", "a pop song", "a jazz song", "ambient"] {
+        let gn = crate::lingo::genre(words).map(|g| g.names[0]);
+        let (mut mine, mut of): (BTreeMap<&str, usize>, BTreeMap<&str, usize>) = Default::default();
+        let mut basses = BTreeSet::new();
+        for n in 0..20u64 {
+            let mut spec = parse_request(words);
+            let mut r = Rand(n * 77 + 5);
+            spec.seed = r.next();
+            crate::theory::roll_music(&mut spec, words, String::new(), gn, &Default::default(), &[], &mut r);
+            let roll = spec.roll.as_ref().unwrap();
+            for p in parts.iter().filter(|p| **p != "break" || spec.breaks) {
+                let Some(s) = roll.sounds.get(*p) else { continue };
+                *of.entry(p).or_default() += 1;
+                *mine.entry(p).or_default() += s.starts_with("mine:") as usize;
+                if *p == "bass" {
+                    basses.insert(format!("{}: {}{}", crate::bass::name(roll.bass), if s.starts_with("mine:") { "*" } else { "" }, plain(s)));
+                }
+            }
+        }
+        println!("{words}: {}", parts.iter().filter_map(|p| Some(format!("{p} {}/{}", mine.get(p)?, of[p]))).collect::<Vec<_>>().join(", "));
+        println!("    {}", basses.into_iter().take(7).collect::<Vec<_>>().join(" | "));
+    }
+    println!("{:?} for 240 takes", t0.elapsed());
 }

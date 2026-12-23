@@ -367,11 +367,80 @@ fn parts_named(t: &str) -> Vec<&'static str> {
     MINE.iter().filter(|m| m.1.iter().any(|w| t.contains(&format!(" my {w} ")) || t.contains(&format!(" my own {w} ")))).map(|m| m.0).collect()
 }
 
-/// Which of a new take's parts play the artist's samples: always when the words ask, often when
-/// they don't, never when they say no or name a sound.
+/// Which of a new take's parts play the artist's samples: always when the words ask, never when they say no or name a sound. Otherwise it's what the part needs (`leaning`).
 pub fn roll(spec: &mut Spec, text: &str, asked: &BTreeMap<String, String>, used: &[String]) {
     let items = samples::known();
     roll_from(&items, spec, text, asked, used)
+}
+
+/// Whether a part wants a recording (1) or an instrument (0), and why.
+fn leaning(spec: &Spec, part: &str) -> (f32, &'static str) {
+    use crate::bass::{ACID, EUCLID, FIRST, REESE, SEQUENCE, SLIDE, WARP, WOBBLE};
+    let Some(roll) = spec.roll.as_ref() else { return (0.0, "") };
+    let w = wants(spec.style, &roll.genre);
+    // music that was made with samplers
+    let sampler = w.iter().take(2).any(|w| ["rave", "jungle", "house", "garage", "vinyl", "trap", "chip"].contains(w));
+    match part {
+        "drums" if w[0] == "machine" => (0.5, "drum machine or sampled hits, both belong here"),
+        // (often, not always: Live has good kits too)
+        "drums" => (0.6, "real hits have the character this music is known for"),
+        "break" => (0.8, "a break is a recording: the feel is in it"),
+        "sample" => (0.8, "it's there to be cut up"),
+        "bass" if w[0] == "acoustic" => (0.0, "a player's bass, with every note its own"),
+        "bass" if spec.style == Style::Ambient => (0.2, "it should swell and fade, not hit"),
+        "bass" => match roll.bass {
+            2 => (0.1, "it walks, so it needs a player's bass"),
+            REESE | WARP | WOBBLE => (0.1, "the notes are long, so the sound has to move inside them"),
+            SLIDE => (0.2, "it slides from note to note, and a recording can't"),
+            ACID | SEQUENCE | EUCLID => (0.2, "the pattern hardly changes, so the synth's tone does the talking"),
+            FIRST.. => (if sampler { 0.7 } else { 0.5 }, "short notes with a hit of their own"),
+            _ if spec.style == Style::Trap => (0.75, "an 808 is a recording of a drum to begin with"),
+            _ => (if sampler { 0.55 } else { 0.35 }, if sampler { "a plain line, and this music samples its bass" } else { "a plain line that follows the chords" }),
+        },
+        "chords" => {
+            let hits = crate::theory::comp(spec.style, roll.comp, spec.style == Style::Ambient, false);
+            let mut shapes: BTreeSet<Vec<u8>> = BTreeSet::new();
+            for c in crate::theory::harmony(spec).unwrap_or_default().iter().flat_map(|b| std::iter::once(&b.first).chain(&b.second)) {
+                let mut v: Vec<u8> = c.iter().map(|p| (p + 12 - c[0] % 12) % 12).collect();
+                v.sort();
+                shapes.insert(v);
+            }
+            if hits.iter().any(|h| h.1 >= 0.6) {
+                (0.0, "the chords are held, and a recorded stab is over at once")
+            } else if shapes.len() == 1 {
+                (if sampler { 0.75 } else { 0.4 }, "short stabs, all the same shape of chord")
+            } else if w.iter().take(2).any(|w| ["rave", "jungle"].contains(w)) {
+                (0.55, "one recorded chord moved up and down is how rave does it")
+            } else if w.iter().take(2).any(|w| ["house", "garage"].contains(w)) {
+                (0.48, "the chords change shape, which an instrument can follow")
+            } else {
+                (0.1, "the chords change shape, and a recording has only one")
+            }
+        }
+        _ if !sampler => (0.15, "a tune to be played, not triggered"),
+        _ if roll.motif.iter().any(|n| n.1 > 1.5) => (0.3, "it has long notes to hold"),
+        _ => (0.55, "short notes: one good hit can play them all"),
+    }
+}
+
+/// Why a part has the sound it has. None where the choice wasn't about that.
+pub fn why(spec: &Spec, part: &str, sound: &str) -> Option<String> {
+    let mine = sound.starts_with("mine:");
+    if samples::known().is_empty() && !mine {
+        return None;
+    }
+    let (lean, says) = leaning(spec, part);
+    (mine && lean >= 0.5 || !mine && lean < 0.5 && !says.is_empty()).then(|| says.to_string())
+}
+
+/// The reasons behind a take's bass, chords and lead, for the report.
+pub fn whys(spec: &Spec) -> Option<String> {
+    let r = spec.roll.as_ref()?;
+    let v: Vec<String> = ["bass", "chords", "lead"].iter().filter(|p| **p != "lead" || spec.lead).filter_map(|p| {
+        let s = r.sounds.get(*p)?;
+        Some(format!("{} for the {p} ({})", if s.starts_with("mine:") { "a sample" } else { "an instrument" }, why(spec, p, s)?))
+    }).collect();
+    (!v.is_empty()).then(|| v.join(", "))
 }
 
 fn roll_from(items: &[Item], spec: &mut Spec, text: &str, asked: &BTreeMap<String, String>, used: &[String]) {
@@ -383,9 +452,7 @@ fn roll_from(items: &[Item], spec: &mut Spec, text: &str, asked: &BTreeMap<Strin
     if named.contains(&"break") {
         spec.breaks = true;
     }
-    let (genre, flips) = spec.roll.as_ref().map(|r| (r.genre.clone(), r.sounds.get("sample").cloned())).unwrap_or_default();
-    // the tags of music that was made with samplers
-    let sampler = wants(spec.style, &genre).iter().take(2).any(|w| ["rave", "jungle", "house", "garage", "vinyl", "trap", "chip"].contains(w));
+    let flips = spec.roll.as_ref().and_then(|r| r.sounds.get("sample").cloned());
     let mut r = Rand(spec.seed ^ 0x6372_6174_6573);
     for part in PARTS {
         let here = match part {
@@ -393,16 +460,9 @@ fn roll_from(items: &[Item], spec: &mut Spec, text: &str, asked: &BTreeMap<Strin
             "sample" => flips.is_some(),
             _ => true,
         };
-        let odds = match part {
-            _ if named.contains(&part) => 100,
-            "drums" => if all { 100 } else { 60 },
-            "break" | "sample" => if all { 100 } else { 70 },
-            "chords" => if sampler { if all { 60 } else { 20 } } else { 0 },
-            // a band's bass player stays
-            "bass" => if all { 50 } else if wants(spec.style, &genre)[0] == "acoustic" { 0 } else { 20 },
-            _ => if sampler { if all { 60 } else { 25 } } else { 0 },
-        };
-        if !here || asked.contains_key(part) && !named.contains(&part) || !r.chance(odds) {
+        let sure = named.contains(&part);
+        let lean = leaning(spec, part).0 + if all { 0.25 } else { 0.0 };
+        if !here || asked.contains_key(part) && !sure || !sure && lean <= 0.25 {
             continue;
         }
         // a recording asked for by name stays, and a new one is of the kind that was going to be
@@ -412,6 +472,14 @@ fn roll_from(items: &[Item], spec: &mut Spec, text: &str, asked: &BTreeMap<Strin
         }
         let kinds = if part == "sample" { crate::flip::kinds_like(was) } else { Vec::new() };
         if let Some(s) = pick_from(items, spec, part, &kinds, used, &mut r) {
+            // one from another kind of music has to be wanted more
+            let genre = spec.roll.as_ref().map(|r| r.genre.as_str()).unwrap_or("");
+            let far = id_in(&s).and_then(|id| items.iter().find(|i| i.id() == id)).is_some_and(|i| suits(&i.tags, wants(spec.style, genre)) < 4.0);
+            // clear cases are clear; only a close call is left to chance
+            let odds = (lean - if far { 0.15 } else { 0.0 } - 0.25) * 200.0;
+            if !sure && !r.chance(odds.clamp(0.0, 100.0) as usize) {
+                continue;
+            }
             spec.roll.as_mut().unwrap().sounds.insert(part.into(), format!("mine:{s}"));
         }
     }

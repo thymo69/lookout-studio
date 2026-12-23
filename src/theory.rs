@@ -835,11 +835,11 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         _ => 0.0,
     };
     let comp_n = if wabi { r.pick(&[0, 3]) } else { r.below(5) as u8 };
-    let sounds = band(spec, genre, comp_n, wabi, asked, used, r);
     let bass = match spec.style {
         _ => r.pick(crate::bass::suits(spec.style, c.map(|c| c.bass))),
     };
     let bass = crate::bass::asked(&t).unwrap_or(bass);
+    let sounds = band(spec, genre, comp_n, bass, wabi, asked, used, r);
     spec.roll = Some(Roll {
         mode,
         prog,
@@ -886,7 +886,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
 }
 
 /// The instruments for a take. `asked` holds the sounds the words chose.
-fn band(spec: &Spec, genre: Option<&str>, comp_n: u8, wabi: bool, asked: &BTreeMap<String, String>, used: &[String], r: &mut Rand) -> BTreeMap<String, String> {
+fn band(spec: &Spec, genre: Option<&str>, comp_n: u8, bass: u8, wabi: bool, asked: &BTreeMap<String, String>, used: &[String], r: &mut Rand) -> BTreeMap<String, String> {
     // who plays it: the words' own choice, the genre's signature about half the time, otherwise
     // whatever in the library fits the part, the mood and the rest of the band
     let bare = |s: &str| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string();
@@ -901,6 +901,7 @@ fn band(spec: &Spec, genre: Option<&str>, comp_n: u8, wabi: bool, asked: &BTreeM
         wabi,
         stabs: hits.iter().all(|h| h.1 < 0.6),
         genre: &world,
+        bass,
         used,
         ears: &ears,
         taste: &taste,
@@ -913,7 +914,7 @@ fn band(spec: &Spec, genre: Option<&str>, comp_n: u8, wabi: bool, asked: &BTreeM
         let known: Vec<&str> = own.iter().chain(more_sounds(spec.style, part)).copied().chain(sign.and_then(|s| s.split_once(':')).map(|x| x.1)).collect();
         let sound = match (asked.get(part), sign) {
             (Some(s), _) => s.clone(),
-            (None, Some(s)) if r.chance(50) => s.to_string(),
+            (None, Some(s)) if r.chance(50) && (part != "bass" || crate::palette::plays_line(&bare(s), bass) >= 0.0) => s.to_string(),
             _ => format!("{cat}:{}", crate::palette::choose(part, &ask, &known, &band, r).unwrap_or(own[0])),
         };
         band.push((part, bare(&sound)));
@@ -927,7 +928,7 @@ pub fn other_band(spec: &mut Spec, keep: &BTreeMap<String, String>, r: &mut Rand
     let Some(old) = spec.roll.clone() else { return };
     let used: Vec<String> = old.sounds.values().map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string()).collect();
     let genre = Some(old.genre.as_str()).filter(|g| !g.is_empty());
-    let mut new = band(spec, genre, old.comp, old.wabi, keep, &used, r);
+    let mut new = band(spec, genre, old.comp, old.bass, old.wabi, keep, &used, r);
     // the kit is the same for both, so what you compare is the band
     if let Some(d) = old.sounds.get("drums") {
         new.insert("drums".into(), d.clone());
@@ -948,7 +949,7 @@ pub fn another_sound(spec: &Spec, part: &str) -> Option<String> {
     let used = [was.split_once(':').map(|x| x.1).unwrap_or(&was).to_string()];
     let genre = Some(old.genre.as_str()).filter(|g| !g.is_empty());
     let mut r = Rand(fresh());
-    (0..8).filter_map(|_| band(spec, genre, old.comp, old.wabi, &keep, &used, &mut r).remove(part)).find(|s| *s != was)
+    (0..8).filter_map(|_| band(spec, genre, old.comp, old.bass, old.wabi, &keep, &used, &mut r).remove(part)).find(|s| *s != was)
 }
 
 /// The same take in another mode: new chords from it, and everything else as it was.
@@ -1135,6 +1136,7 @@ pub fn describe(spec: &Spec) -> String {
     v.push(crate::bass::name(r.bass).into());
     v.extend(crate::flip::says(spec));
     v.extend(crate::dig::says(spec));
+    v.extend(crate::dig::whys(spec));
     v.extend(harmony::MOVES.iter().filter(|m| r.moves.iter().any(|x| x == m.name)).map(|m| m.says.split(':').next().unwrap_or(m.says).to_string()));
     if r.slash {
         v.push("inversions in the bass".into());
