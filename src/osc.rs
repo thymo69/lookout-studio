@@ -176,6 +176,12 @@ pub struct Daw {
 
 impl Daw {
     pub fn connect() -> anyhow::Result<Daw> {
+        Daw::connect_in(25)
+    }
+
+    /// `connect` that tries for the reply port this many times (40 ms apart). With 0 it never
+    /// listens: for telling Live something on time while someone else is asking.
+    pub fn connect_in(tries: usize) -> anyhow::Result<Daw> {
         let out = UdpSocket::bind("127.0.0.1:0")?;
         let (send, reply) = ports();
         out.connect(("127.0.0.1", send))?;
@@ -183,13 +189,13 @@ impl Daw {
         // (a moment's wait if someone else is using it for a quick question, such as the song
         // conductor checking the time)
         let mut replies = None;
-        for i in 0..25 {
+        for i in 0..tries {
             match UdpSocket::bind(("127.0.0.1", reply)) {
                 Ok(s) => {
                     replies = Some(s);
                     break;
                 }
-                Err(_) if i < 24 => std::thread::sleep(Duration::from_millis(40)),
+                Err(_) if i + 1 < tries => std::thread::sleep(Duration::from_millis(40)),
                 Err(_) => {}
             }
         }
@@ -197,6 +203,11 @@ impl Daw {
             r.set_read_timeout(Some(Duration::from_millis(50)))?;
         }
         Ok(Daw { out, replies, answered: Default::default() })
+    }
+
+    /// Whether replies reach this connection.
+    pub fn hears(&self) -> bool {
+        self.replies.is_some()
     }
 
     pub fn send(&self, addr: &str, args: &[Arg]) -> anyhow::Result<()> {

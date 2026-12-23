@@ -217,6 +217,148 @@ impl Sky {
     }
 }
 
+/// The major aspects: (name, angle, widest orb in degrees).
+pub const ASPECTS: [(&str, f64, f64); 5] = [("conjunct", 0.0, 8.0), ("sextile", 60.0, 5.0), ("square", 90.0, 7.0), ("trine", 120.0, 7.0), ("opposite", 180.0, 8.0)];
+
+/// Two bodies in aspect: which, how far from exact (orb, degrees), and how strong (1 = exact,
+/// 0 = at the edge of the orb).
+#[derive(Debug, Clone)]
+pub struct Aspect {
+    pub a: &'static str,
+    pub b: &'static str,
+    pub kind: &'static str,
+    pub orb: f64,
+    pub strength: f64,
+}
+
+/// One entity's label on the chronograph: its name line (with sign, degree and retrograde), what
+/// its position does, and how strongly (in %, degrees or hours).
+#[derive(Debug, Clone)]
+pub struct Reading {
+    /// "sun", "moon", the planets, or "gc" (the galactic centre)
+    pub name: &'static str,
+    pub title: String,
+    pub effect: String,
+    pub degree: String,
+    /// 0..1, for the gauge
+    pub strength: f32,
+}
+
+/// Three letters for a sign: "SAG".
+pub fn sign_short(lon: f64) -> String {
+    sign(lon).0[..3].to_uppercase()
+}
+
+impl Sky {
+    /// Every pair in a major aspect, strongest first.
+    pub fn aspects(&self) -> Vec<Aspect> {
+        let mut out = Vec::new();
+        for (i, a) in self.bodies.iter().enumerate() {
+            for b in &self.bodies[i + 1..] {
+                let s = sep(a.lon, b.lon).abs();
+                for (kind, angle, max) in ASPECTS {
+                    let orb = (s - angle).abs();
+                    if orb <= max {
+                        out.push(Aspect { a: a.name, b: b.name, kind, orb, strength: 1.0 - orb / max });
+                    }
+                }
+            }
+        }
+        out.sort_by(|x, y| y.strength.total_cmp(&x.strength));
+        out
+    }
+
+    /// The chronograph's labels: the galactic centre, then every body. `before` is the sky a day
+    /// earlier, to tell which planets are retrograde (moving backwards along the ecliptic).
+    pub fn readings(&self, before: &Sky) -> Vec<Reading> {
+        let aspects = self.aspects();
+        let gc = gc_lon(self.d);
+        let sun = self.bodies[0].lon;
+        let mut out = Vec::new();
+        // the galactic centre: where it stands in its daily turn (at Greenwich), and the Sun near it
+        let ha = (self.gc_hour_angle / TAU * 24.0 + 12.0).rem_euclid(24.0) - 12.0; // -12..12 h, 0 = due south
+        let effect = if ha.abs() < 1.0 {
+            "culminating (due south)"
+        } else if ha.abs() > 11.0 {
+            "at its lowest"
+        } else if ha > 0.0 {
+            "westering, setting"
+        } else {
+            "climbing, rising"
+        };
+        let gc_sun = sep(sun, gc).abs();
+        out.push(Reading {
+            name: "gc",
+            title: format!("GALACTIC CENTRE  {} {:.0}°", sign_short(gc), gc % 30.0),
+            effect: effect.to_uppercase(),
+            degree: format!("HOUR ANGLE {:+.1} h · SUN {:.1}°", ha, gc_sun),
+            strength: (1.0 - ha.abs() / 12.0) as f32,
+        });
+        for (b, was) in self.bodies.iter().zip(&before.bodies) {
+            let retro = !matches!(b.name, "sun" | "moon") && sep(b.lon, was.lon) < 0.0;
+            let title = format!("{}  {} {:.0}°{}", b.name.to_uppercase(), sign_short(b.lon), b.lon % 30.0, if retro { "  RX" } else { "" });
+            let best = aspects.iter().find(|x| x.a == b.name || x.b == b.name);
+            let other = |x: &Aspect| if x.a == b.name { x.b } else { x.a };
+            let (effect, degree, strength) = match b.name {
+                // the Moon's phase is what the composer leans on: full = busier, new = darker
+                "moon" => {
+                    let elong = sep(b.lon, sun).rem_euclid(360.0);
+                    let phase = match elong {
+                        e if e < 22.5 || e >= 337.5 => "new",
+                        e if e < 67.5 => "waxing crescent",
+                        e if e < 112.5 => "first quarter",
+                        e if e < 157.5 => "waxing gibbous",
+                        e if e < 202.5 => "full",
+                        e if e < 247.5 => "waning gibbous",
+                        e if e < 292.5 => "last quarter",
+                        _ => "waning crescent",
+                    };
+                    let lean = if self.moon_lit > 0.85 {
+                        " · music busier"
+                    } else if self.moon_lit < 0.15 {
+                        " · music darker"
+                    } else {
+                        ""
+                    };
+                    let asp = best.map(|x| format!(" · {} {:.0}%", x.kind, x.strength * 100.0)).unwrap_or_default();
+                    (format!("{phase}{lean}").to_uppercase(), format!("{:.0}% LIT{}", self.moon_lit * 100.0, asp.to_uppercase()), self.moon_lit as f32)
+                }
+                // the Sun: on the galactic centre (each December), else its strongest aspect
+                "sun" if gc_sun < 15.0 => ("ON THE GALACTIC CENTRE".into(), format!("{:.0}% · {:.1}° OFF", (1.0 - gc_sun / 15.0) * 100.0, gc_sun), (1.0 - gc_sun / 15.0) as f32),
+                _ => match best {
+                    Some(x) => (format!("{} {}", x.kind, other(x)).to_uppercase(), format!("{:.0}% · ORB {:.1}°", x.strength * 100.0, x.orb), x.strength as f32),
+                    None => ("NO MAJOR ASPECT".into(), format!("{:+.0}° FROM SUN", sep(b.lon, sun)), 0.0),
+                },
+            };
+            out.push(Reading { name: b.name, title, effect, degree, strength });
+        }
+        out
+    }
+}
+
+/// The sky the chronograph shows: now, or while the opus plays, the night it has reached.
+pub fn shown() -> Sky {
+    at(crate::skyplay::shown_day())
+}
+
+/// The chronograph's labels for what it shows, worked out at most once a second (the overlay asks every frame).
+pub fn readings_now() -> (Vec<Reading>, Vec<Aspect>) {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, Vec<Reading>, Vec<Aspect>)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((at, r, a)) = c.as_ref() {
+        if at.elapsed().as_secs_f32() < 1.0 {
+            return (r.clone(), a.clone());
+        }
+    }
+    let sky = shown();
+    let d = sky.d;
+    let r = sky.readings(&at(d - 1.0));
+    let a = sky.aspects();
+    *c = Some((std::time::Instant::now(), r.clone(), a.clone()));
+    (r, a)
+}
+
 /// "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" (UTC) as days since J2000.
 pub fn parse_date(s: &str) -> Option<f64> {
     let s = s.trim();
@@ -319,5 +461,37 @@ mod tests {
         }
         assert!(c.contains("jupiterâ€“saturn"), "{c}");
         assert_eq!(sign(300.3), ("aquarius", 300.3 % 30.0));
+    }
+
+    #[test]
+    fn readings_label_every_entity() {
+        // 2026-12-19 00:00 UTC: the Sun sits on the galactic centre in December
+        let d = parse_date("2026-12-19").unwrap();
+        let sky = at(d);
+        let r = sky.readings(&at(d - 1.0));
+        assert_eq!(r.len(), 1 + sky.bodies.len());
+        assert_eq!(r[0].name, "gc");
+        let sun = r.iter().find(|x| x.name == "sun").unwrap();
+        assert_eq!(sun.effect, "ON THE GALACTIC CENTRE", "{sun:?}");
+        assert!(sun.strength > 0.8);
+        for x in &r {
+            assert!(!x.title.is_empty() && !x.effect.is_empty() && !x.degree.is_empty(), "{x:?}");
+            assert!((0.0..=1.0).contains(&x.strength), "{x:?}");
+        }
+        // aspects: within their orbs, strongest first
+        let a = sky.aspects();
+        assert!(a.windows(2).all(|w| w[0].strength >= w[1].strength));
+        assert!(a.iter().all(|x| ASPECTS.iter().any(|(k, _, max)| *k == x.kind && x.orb <= *max)));
+    }
+
+    #[test]
+    fn retrograde_shows_when_a_planet_moves_backwards() {
+        // Mercury was retrograde through 2024-04-10 (stationed 04-01, direct 04-25)
+        let d = parse_date("2024-04-10").unwrap();
+        let r = at(d).readings(&at(d - 1.0));
+        let m = r.iter().find(|x| x.name == "mercury").unwrap();
+        assert!(m.title.ends_with("RX"), "{m:?}");
+        let sun = r.iter().find(|x| x.name == "sun").unwrap();
+        assert!(!sun.title.contains("RX"));
     }
 }

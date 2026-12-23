@@ -52,13 +52,18 @@ pub struct Overlay {
     line_rect: Rect,
     line_shaped: bool,
     line_sig: u64,
+    /// the endless mix's window
+    endless: crate::endless_view::Window,
 }
 
 impl Overlay {
     pub fn new(shared: Arc<Shared>, font: f32) -> Self {
-        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, orb_rect: Rect::NOTHING, hover_open: false, hover_left: None, hover_focused: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0 }
+        Self { shared, font, input: String::new(), pill_rect: Rect::NOTHING, passthrough: true, act_hold: 0.0, glow: 0.0, glow_peak: -60.0, was_ask: false, cursor: Pos2::new(-1.0, -1.0), drop_rect: Rect::NOTHING, drop_open: 0.0, drop_h: 0.0, ai_pos: None, ai_trail: Vec::new(), recent: Vec::new(), focus_req: false, orb_rect: Rect::NOTHING, hover_open: false, hover_left: None, hover_focused: false, ask_since: 0.0, traces: Vec::new(), traces_for: Vec2::ZERO, confirm_since: None, panel_seen: Rect::NOTHING, panel_top: 200.0, card_top: 200.0, card_seen: Rect::NOTHING, menu_h: 0.0, line_hidden: false, mist: Vec::new(), line_rect: Rect::NOTHING, line_shaped: false, line_sig: 0, endless: Default::default() }
     }
 }
+
+/// Started with --capturable: our windows may show in screenshots.
+pub static CAPTURABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // ---------- glow ----------
 
@@ -194,7 +199,7 @@ fn empty_window(title: &str) -> bool {
 }
 
 /// Keep a window of ours out of every capture (screenshots, screen shares, our own vision).
-fn hide_from_capture(title: &str) -> bool {
+pub fn hide_from_capture(title: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -470,7 +475,16 @@ pub fn orb_pulse(t: f32) -> (f32, bool) {
 /// Hover (or ask "what note") to read the note, chord, key and tempo beside it.
 pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, busy: f32) -> Rect {
     let v = crate::live::view().lock().unwrap().clone();
-    let c = orb_centre(screen, t);
+    // the orb's size: its own scale, or (the wizard's view) grown to fill the middle of the screen
+    let full = wizard_amount();
+    let small = ORB_R * orb_scale();
+    let big = (screen.width() * 0.25 / 5.8).min(screen.height() * 0.24 / 2.5);
+    let base = small + (big - small) * full;
+    let top = orb_centre(screen, t) + Vec2::new(0.0, (base * 2.5 * 1.1 + 24.0 - ORB_Y).max(0.0) * (1.0 - full));
+    let c = top + (screen.center() - top) * full;
+    if full > 0.01 {
+        draw_wizard(painter, screen, c, base, t, cursor, full);
+    }
     let (pulse, on_beat) = orb_pulse(t);
     let since = v.last_event.map(|e| e.elapsed().as_secs_f32()).unwrap_or(99.0);
     let heard = if v.note.is_some() { 1.0 } else { (1.0 - (since - 0.2) / 1.2).clamp(0.0, 1.0) };
@@ -479,17 +493,31 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
     let tune = if v.note.is_some() { 1.0 - (cents.abs() / 30.0).min(1.0) } else { 0.0 };
     // colour: dusk violet → rose → gold as the note comes in tune
     let hue = mix(mix([128, 96, 220], [214, 96, 170], heard * (1.0 - tune)), [255, 198, 110], tune * heard);
-    let r = ORB_R * (1.0 + 0.32 * pulse);
+    let r = base * (1.0 + 0.32 * pulse);
     let level = match v.level_at {
         Some(at) if at.elapsed().as_secs_f32() < 0.4 => ((20.0 * (v.level + 1e-7).log10() + 60.0) / 50.0).clamp(0.0, 1.0),
         _ => 0.0,
     };
-    draw_galaxy(painter, c, ORB_R, t, cents / 50.0, heard, level, pulse);
+    // hovering the chronograph's ring (not the orb itself) brightens its aspect chords
+    let rel = cursor - c;
+    let on_ring = (rel.x / (base * 5.8 * 1.3)).powi(2) + (rel.y / (base * 2.5 * 1.8)).powi(2) <= 1.0 && rel.length() > base * 1.6;
+    let fade = {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static FADE: AtomicU32 = AtomicU32::new(0);
+        let f = f32::from_bits(FADE.load(Ordering::Relaxed));
+        // LOOKOUT_SKY_LABELS=<body> ("moon") holds that body's label open, for screenshots
+        let pinned = std::env::var("LOOKOUT_SKY_LABELS").is_ok_and(|v| !v.is_empty() && v != "0");
+        let f = if on_ring || pinned { (f + 0.08).min(1.0) } else { (f - 0.04).max(0.0) };
+        FADE.store(f.to_bits(), Ordering::Relaxed);
+        f
+    };
+    draw_galaxy(painter, c, base, t, cents / 50.0, heard, level, pulse, fade, cursor);
     // halo: many faint discs, widest first
     for k in (1..=14).rev() {
         let f = k as f32 / 14.0;
         let rr = r * (1.0 + 2.6 * f);
-        painter.circle_filled(c, rr, col(hue, (0.05 * (1.0 - f) + 0.012) * presence));
+        // (in the wizard's view the orb is big; its halo stays a halo, not a wash over the screen)
+        painter.circle_filled(c, rr, col(hue, (0.05 * (1.0 - f) + 0.012) * presence * (1.0 - 0.7 * full)));
     }
     // the body: a shimmering rim (radius wobbles a little, like a soap bubble) filled soft
     let n = 72;
@@ -559,7 +587,8 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
         if let Some((a, b, d)) = sky.conjunctions(10.0).into_iter().find(|(a, b, _)| *a != "moon" && *b != "moon") {
             near += &format!(" · {a}–{b} {d:.0}°");
         }
-        bits.push(near);
+        // while the opus plays: the movement, and the night it has reached
+        bits.push(crate::skyplay::movement().unwrap_or(near));
         if bits.is_empty() {
             bits.push(if v.input.is_empty() { "not listening".into() } else { "listening…".into() });
         }
@@ -573,7 +602,7 @@ pub fn draw_orb(painter: &egui::Painter, screen: Rect, t: f32, cursor: Pos2, bus
 /// the beat, with its own shimmer. They carry the cents: off pitch, the arms lean towards the off
 /// side, and the satellites there catch the light like small lenses: a gold ring and glare when
 /// sharp (right), a black well when flat (left). Never as bright as the main orb.
-pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, heard: f32, level: f32, pulse: f32) {
+pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, heard: f32, level: f32, pulse: f32, labels: f32, cursor: Pos2) {
     use std::f32::consts::PI;
     let e = off.abs().clamp(0.0, 1.0) * heard;
     let dir = if off >= 0.0 { 0.0 } else { PI };
@@ -616,7 +645,8 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
         let shimmer = 0.6 + 0.4 * (t * 2.3 + h * 9.0).sin();
         let part = parts[(k * 2 + arm).min(crate::bands::N - 1)];
         let react = (0.08 + 0.25 * level) * shimmer + 1.1 * part + 0.2 * pulse;
-        let size = r * (0.10 + 0.08 * h) * (1.0 + 0.7 * react) * (1.0 - 0.3 * frac) * depth;
+        // stars keep a star's size when the orb grows (the wizard's view)
+        let size = (r.min(ORB_R * 1.6)) * (0.10 + 0.08 * h) * (1.0 + 0.7 * react) * (1.0 - 0.3 * frac) * depth;
         let side = ((p - c).normalized().dot(d)).max(0.0);
         let lit = e * side;
         let alpha = (0.08 + 0.36 * react).min(0.55) * (1.0 - 0.3 * frac) * depth.powf(1.5).min(1.1);
@@ -654,7 +684,7 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
     // at Greenwich), and every body at its true ecliptic longitude from it: the Sun (they meet in
     // mid-December), the Moon showing its phase, and the planets as tiny dim glows. The points
     // between the orbs glow where they face the galactic centre.
-    let sky = crate::sky::now();
+    let sky = crate::sky::shown();
     let (gc, sun_off) = sky_alignment_of(&sky);
     let ring = |a: f32, k: f32| c + Vec2::new(a.cos() * 5.8, a.sin() * 2.5) * r * k;
     for h in 0..24 {
@@ -672,6 +702,14 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
         }
     }
     let gc_lon = crate::sky::gc_lon(sky.d);
+    // the signs: a tick where each 30° sector of the ecliptic begins (Aries 0° the brightest)
+    for k in 0..12 {
+        let a = gc_a + crate::sky::sep(k as f64 * 30.0, gc_lon).to_radians() as f32;
+        let (p0, p1) = (ring(a, 0.94), ring(a, 1.06));
+        painter.line_segment([p0, p1], Stroke::new(0.8, col([200, 184, 246], if k == 0 { 0.34 } else { 0.14 } + 0.18 * labels)));
+    }
+    // where each entity sits on the ring, for the aspect chords and the labels
+    let mut at: Vec<(&'static str, Pos2, [u8; 3])> = vec![("gc", ring(gc_a, 1.0), [214, 196, 255]), ("sun", ring(sun_a, 1.0), [255, 214, 130])];
     for b in sky.bodies.iter().skip(1) {
         let a = gc_a + crate::sky::sep(b.lon, gc_lon).to_radians() as f32;
         // latitude nudges it off the ring a little (in or out)
@@ -687,6 +725,13 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
             "neptune" => ([140, 170, 255], 1.2, 0.26),
             _ => ([190, 170, 160], 0.9, 0.2),
         };
+        at.push((b.name, p, hue));
+        // while the opus plays, a body glows as it sings
+        let sung = crate::skyplay::sings(b.name);
+        for j in (1..=8).rev() {
+            let f = j as f32 / 8.0;
+            painter.circle_filled(p, (5.0 + 9.0 * sung) * f, col(hue, 0.16 * sung * (1.0 - f)));
+        }
         for j in (1..=5).rev() {
             let f = j as f32 / 5.0;
             painter.circle_filled(p, size * 2.6 * f, col(hue, al * 0.34 * (1.0 - f).powf(1.3)));
@@ -698,6 +743,7 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
             painter.circle_filled(p + away * size * 1.6 * (1.0 - dark), size * 1.3, Color32::from_black_alpha((150.0 * dark) as u8));
         }
     }
+    draw_chronograph(painter, c, t, &at, labels, cursor);
     let gc_dir = Vec2::new(gc_a.cos(), gc_a.sin());
     for arm in arms {
         for w in arm.windows(2) {
@@ -706,6 +752,415 @@ pub fn draw_galaxy(painter: &egui::Painter, c: Pos2, r: f32, t: f32, off: f32, h
             painter.circle_filled(m, 1.1 + 1.2 * face, col([200, 180, 255], 0.06 + 0.06 * level + 0.32 * face));
         }
     }
+}
+
+/// The chronograph's aspect chords and labels. Bodies in a major aspect are joined by a faint chord
+/// across the ring (gold: conjunct; blue: trine, sextile; red: square, opposite), stronger the
+/// closer to exact, brighter with `labels` (hovering the ring). Only the dot under the pointer
+/// shares its label, beside it in a misty, twinkling border: NAME with sign, degree and RX when retrograde;
+/// what its position does (its strongest aspect; the Moon's phase and how it leans the music; the
+/// Sun on the galactic centre); and how strongly, in % with the orb in degrees, over a gauge.
+pub fn draw_chronograph(painter: &egui::Painter, c: Pos2, t: f32, at: &[(&'static str, Pos2, [u8; 3])], labels: f32, cursor: Pos2) {
+    let (readings, aspects) = crate::sky::readings_now();
+    let pos = |n: &str| at.iter().find(|x| x.0 == n).map(|x| x.1);
+    for a in &aspects {
+        let (Some(p), Some(q)) = (pos(a.a), pos(a.b)) else { continue };
+        if a.kind == "conjunct" && (p - q).length() < 4.0 {
+            continue;
+        }
+        let hue = match a.kind {
+            "conjunct" => [255, 214, 130],
+            "trine" | "sextile" => [140, 190, 255],
+            _ => [255, 120, 120],
+        };
+        let s = a.strength as f32;
+        painter.line_segment([p, q], Stroke::new(0.6 + 0.6 * s, col(hue, (0.04 + 0.08 * s) + 0.3 * s * labels)));
+    }
+    // one label at a time: only the dot under the pointer (the nearest, if two sit together)
+    // tells its story, beside it, and the label stays while the pointer is on it
+    let pinned = std::env::var("LOOKOUT_SKY_LABELS").unwrap_or_default();
+    let line_h = 12.5;
+    let bw = 168.0;
+    let bh = line_h * 4.0 + 6.0;
+    let place = |p: Pos2| -> (Rect, bool) {
+        let dir = (p - c).normalized();
+        let right = p.x >= c.x;
+        let at = p + dir * 16.0 + Vec2::new(if right { 10.0 } else { -10.0 }, -bh * 0.5 + dir.y * 10.0);
+        let min = Pos2::new(if right { at.x } else { at.x - bw }, at.y);
+        (Rect::from_min_size(min, Vec2::new(bw, bh)), right)
+    };
+    let mut items: Vec<(&crate::sky::Reading, Pos2, [u8; 3])> = readings.iter().filter_map(|rd| at.iter().find(|x| x.0 == rd.name).map(|x| (rd, x.1, x.2))).collect();
+    items.sort_by(|a, b| (a.1 - cursor).length().total_cmp(&(b.1 - cursor).length()));
+    let held = HELD.lock().unwrap().clone();
+    let chosen: Option<&'static str> = if !pinned.is_empty() && pinned != "0" {
+        items.iter().find(|x| x.0.name == pinned).map(|x| x.0.name)
+    } else if let Some(x) = items.first().filter(|x| (x.1 - cursor).length() < 11.0) {
+        Some(x.0.name)
+    } else {
+        // still reading the label it opened
+        held.and_then(|h| items.iter().find(|x| x.0.name == h && place(x.1).0.expand(6.0).contains(cursor)).map(|x| x.0.name))
+    };
+    *HELD.lock().unwrap() = chosen;
+    for (rd, p, hue) in items {
+        let h = label_hover(rd.name, chosen == Some(rd.name));
+        if h <= 0.01 {
+            continue;
+        }
+        let (back, right) = place(p);
+        let x = if right { back.min.x + 6.0 } else { back.max.x - 6.0 };
+        let y = back.min.y + 3.0;
+        let align = if right { egui::Align2::LEFT_TOP } else { egui::Align2::RIGHT_TOP };
+        let a = h;
+        {
+                let seed = rd.name.bytes().fold(0u32, |x, b| x.wrapping_mul(31).wrapping_add(b as u32)) as f32 % 97.0;
+                // a slow, gentle shimmer: no blinking out, nothing faster than a breath (fast
+                // flicker next to text reads as flashing)
+                let blink = 1.0;
+                let twinkle = 0.8 + 0.2 * (t * 0.7 + seed).sin();
+                // the mist: soft layers, widest and faintest first, drifting a little
+                let drift = Vec2::new((t * 0.8 + seed).sin(), (t * 0.6 + seed * 0.7).cos()) * 2.0;
+                for k in (0..9).rev() {
+                    let grow = 1.0 + k as f32 * 3.6;
+                    let m = back.expand(grow).translate(drift * (k as f32 / 8.0));
+                    let alpha = 0.13 * (1.0 - k as f32 / 9.0).powf(1.4) * h;
+                    painter.rect_filled(m, CornerRadius::same((6.0 + grow) as u8), col(mix([24, 18, 48], hue, 0.22), alpha));
+                }
+                painter.rect_filled(back.shrink(2.0), CornerRadius::same(8), Color32::from_rgba_unmultiplied(12, 9, 26, (70.0 * h) as u8));
+                // no hard edge: the rim is a haze of wide, faint strokes in the body's colour,
+                // shimmering slowly
+                let glow = mix(hue, [255, 255, 255], 0.2);
+                for k in 0..5 {
+                    let grow = 1.0 + k as f32 * 2.4;
+                    let al = 0.09 * (1.0 - k as f32 / 5.0) * twinkle * h;
+                    painter.rect_stroke(back.expand(grow), CornerRadius::same((7.0 + grow) as u8), Stroke::new(2.4, col(glow, al)), egui::StrokeKind::Outside);
+                }
+                // motes drifting round the edge, each fading in and out slowly on its own
+                let e = back.expand(4.0);
+                let per = 2.0 * (e.width() + e.height());
+                for i in 0..7 {
+                    let u = ((seed * 0.011 + i as f32 / 7.0 + t * 0.025) % 1.0) * per;
+                    let q = if u < e.width() {
+                        Pos2::new(e.min.x + u, e.min.y)
+                    } else if u < e.width() + e.height() {
+                        Pos2::new(e.max.x, e.min.y + u - e.width())
+                    } else if u < 2.0 * e.width() + e.height() {
+                        Pos2::new(e.max.x - (u - e.width() - e.height()), e.max.y)
+                    } else {
+                        Pos2::new(e.min.x, e.max.y - (u - 2.0 * e.width() - e.height()))
+                    };
+                    let on = (0.5 + 0.5 * (t * (0.35 + i as f32 * 0.05) + seed + i as f32 * 2.3).sin()) * 0.6 * blink * h;
+                    if on > 0.02 {
+                        for j in (1..=4).rev() {
+                            let f = j as f32 / 4.0;
+                            painter.circle_filled(q, 4.5 * f, col(glow, 0.5 * on * (1.0 - f).powf(1.2)));
+                        }
+                    }
+                }
+        }
+        // the leader: a short line from the dot to its label, and a ring on the dot
+        let anchor = Pos2::new(if right { back.min.x } else { back.max.x }, back.center().y);
+        painter.line_segment([p, anchor], Stroke::new(0.7, col(hue, 0.45 * a)));
+        painter.circle_stroke(p, 3.4, Stroke::new(0.9, col(hue, 0.7 * a)));
+        stext(painter, Pos2::new(x, y), align, &rd.title, FontId::proportional(11.5), col(mix(hue, [255, 255, 255], 0.35), 0.95 * a));
+        stext(painter, Pos2::new(x, y + line_h), align, &rd.effect, FontId::proportional(10.5), col([214, 204, 236], 0.85 * a));
+        stext(painter, Pos2::new(x, y + line_h * 2.0), align, &rd.degree, FontId::proportional(10.5), col([255, 210, 130], 0.85 * a));
+        // what it is to the opus ("play the sky"): the note it is singing, or its part
+        let music = crate::skyplay::part_of(rd.name);
+        stext(painter, Pos2::new(x, y + line_h * 3.0), align, music, FontId::proportional(10.5), col([170, 220, 255], 0.85 * a));
+        // the gauge: a hairline track and the strength filled in
+        let w = 72.0;
+        let gx = if right { x } else { x - w };
+        let gy = y + line_h * 4.0 + 1.0;
+        painter.line_segment([Pos2::new(gx, gy), Pos2::new(gx + w, gy)], Stroke::new(1.0, col([120, 100, 170], 0.35 * a)));
+        let fill = w * rd.strength.clamp(0.0, 1.0);
+        let (f0, f1) = if right { (x, x + fill) } else { (x - fill, x) };
+        painter.line_segment([Pos2::new(f0, gy), Pos2::new(f1, gy)], Stroke::new(2.0, col(hue, 0.8 * a)));
+    }
+}
+
+/// The orb's own size (1 = as shipped), set in words: "orb bigger", "orb smaller", "orb size 2".
+static ORB_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
+/// The wizard's view: asked for (on/off), and how far it has opened (eased each frame).
+static WIZARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WIZARD_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn orb_scale() -> f32 {
+    f32::from_bits(ORB_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+pub fn set_orb_scale(s: f32) -> f32 {
+    let s = s.clamp(0.6, 3.0);
+    ORB_SCALE.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    s
+}
+pub fn set_wizard(on: bool) {
+    WIZARD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// 0..1: how open the wizard's view is, easing towards what was asked each frame.
+/// `LOOKOUT_WIZARD=1` opens it from the start (for screenshots).
+fn wizard_amount() -> f32 {
+    use std::sync::atomic::Ordering;
+    let want = WIZARD.load(Ordering::Relaxed) || std::env::var("LOOKOUT_WIZARD").is_ok_and(|v| v == "1");
+    let f = f32::from_bits(WIZARD_AT.load(Ordering::Relaxed));
+    let f = if want { (f + 0.035).min(1.0) } else { (f - 0.05).max(0.0) };
+    WIZARD_AT.store(f.to_bits(), Ordering::Relaxed);
+    f * f * (3.0 - 2.0 * f)
+}
+
+/// Words about the orb's size and the wizard's view: what was done, or None.
+pub fn orb_words(q: &str) -> Option<String> {
+    let l = q.trim().to_lowercase();
+    if ["wizard view", "wizard mode", "orb full", "full orb", "orb fullscreen", "fullscreen orb", "open the orb", "inspect the instruments", "show the instruments"].iter().any(|w| l.contains(w)) {
+        set_wizard(true);
+        return Some("the wizard's view: every instrument round the orb (\"close the orb\" to leave)".into());
+    }
+    if ["close the orb", "leave the orb", "orb small", "orb normal", "wizard off", "exit wizard", "close wizard"].iter().any(|w| l.contains(w)) {
+        set_wizard(false);
+        return Some("the orb goes back to its place".into());
+    }
+    let about = l.starts_with("orb ") || l.starts_with("sky ") || l.starts_with("make the orb") || l.starts_with("make the sky");
+    if !about {
+        return None;
+    }
+    let now = orb_scale();
+    let to = if l.contains("bigger") || l.contains("larger") || l.contains("grow") {
+        now * 1.25
+    } else if l.contains("smaller") || l.contains("shrink") {
+        now / 1.25
+    } else if let Some(n) = l.split_whitespace().find_map(|w| w.trim_end_matches(['x', '×']).parse::<f32>().ok()) {
+        n
+    } else if l.contains("reset") || l.contains("default") {
+        1.0
+    } else {
+        return None;
+    };
+    Some(format!("orb size {:.2}×", set_orb_scale(to)))
+}
+
+/// The wizard's view: the screen falls into a dark veil, the orb and its sky grow into the middle,
+/// and every instrument of the song stands round it on its own plate: its name, its sound, its
+/// fader, pan and reverb as small arcs, muted or not, and a glow that rises and falls with the
+/// part of the spectrum it lives in. Read from the producer's session (no calls to Live).
+pub fn draw_wizard(painter: &egui::Painter, screen: Rect, c: Pos2, r: f32, t: f32, cursor: Pos2, open: f32) {
+    use std::f32::consts::{PI, TAU};
+    // the veil, deepest at the edges
+    painter.rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha((205.0 * open) as u8));
+    for k in 0..10 {
+        let f = k as f32 / 10.0;
+        painter.circle_filled(c, screen.width().max(screen.height()) * (0.75 - 0.05 * k as f32), col([10, 6, 22], 0.04 * open * f));
+    }
+    // the outer circle of the instruments: an ellipse beyond the sky's ring, with faint runes
+    // between the sky's ring and the screen's edge, with room for the plates outside it
+    let (rx, ry) = ((screen.width() * 0.5 - 230.0).max(r * 5.8 * 1.15), (screen.height() * 0.5 - 70.0).max(r * 2.5 * 1.3));
+    let ring = |a: f32| c + Vec2::new(a.cos() * rx, a.sin() * ry);
+    let n = 96;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * TAU + t * 0.01;
+        let major = i % 8 == 0;
+        let (p, q) = (ring(a), c + (ring(a) - c) * if major { 1.035 } else { 1.015 });
+        painter.line_segment([p, q], Stroke::new(if major { 1.2 } else { 0.7 }, col([190, 170, 240], if major { 0.35 } else { 0.16 } * open)));
+    }
+    let Some(sess) = wizard_session() else {
+        stext(painter, c + Vec2::new(0.0, ry + 40.0), egui::Align2::CENTER_CENTER, "no instruments yet: \"make a song\" and they gather here", FontId::proportional(15.0), col([214, 204, 236], 0.9 * open));
+        return;
+    };
+    let style = sess.spec.style;
+    let parts: Vec<&str> = ["drums", "break", "bass", "chords", "lead", "sky"].into_iter().filter(|p| *p != "break" || sess.spec.breaks).collect();
+    let levels = crate::bands::levels();
+    let band = |lo: usize, hi: usize| levels[lo.min(crate::bands::N - 1)..=hi.min(crate::bands::N - 1)].iter().copied().fold(0.0f32, f32::max);
+    stext(painter, c + Vec2::new(0.0, -ry - 30.0), egui::Align2::CENTER_CENTER, format!("{} · {} · {:.0} BPM", style.name().to_uppercase(), sess.spec.key_name().to_uppercase(), sess.spec.bpm), FontId::proportional(16.0), col([236, 226, 255], 0.9 * open));
+    for (i, part) in parts.iter().enumerate() {
+        // plates spaced round the outer circle, starting at the lower left and going over the top
+        let a = PI * 0.75 + i as f32 / parts.len() as f32 * TAU;
+        let anchor = ring(a);
+        let right = anchor.x >= c.x;
+        let sound = if *part == "sky" {
+            "Ethereal Brushed Bells".to_string()
+        } else {
+            sess.sounds.get(*part).map(|x| x.split_once(':').map(|y| y.1).unwrap_or(x).to_string()).unwrap_or_else(|| crate::producer::sounds(style, part).1.first().copied().unwrap_or("").to_string())
+        };
+        let mix = {
+            let b = crate::producer::base_mix(style, part);
+            let d = sess.mix.get(*part).copied().unwrap_or([0.0; 3]);
+            [(b[0] + d[0]).clamp(0.0, 1.0), (b[1] + d[1]).clamp(-1.0, 1.0), (b[2] + d[2]).clamp(0.0, 1.0)]
+        };
+        let muted = sess.muted.contains(*part);
+        let glow = match *part {
+            "drums" | "break" => band(0, 2).max(band(13, 17)),
+            "bass" => band(1, 4),
+            "chords" => band(6, 10),
+            "lead" => band(10, 14),
+            _ => band(14, 17),
+        } * if muted { 0.2 } else { 1.0 };
+        let hue: [u8; 3] = match *part {
+            "drums" => [255, 170, 120],
+            "break" => [255, 140, 170],
+            "bass" => [150, 130, 255],
+            "chords" => [190, 160, 255],
+            "lead" => [140, 210, 255],
+            _ => [206, 198, 255],
+        };
+        let w = 190.0;
+        let h = 74.0;
+        let min = Pos2::new(if right { anchor.x + 14.0 } else { anchor.x - 14.0 - w }, anchor.y - h * 0.5);
+        let plate = Rect::from_min_size(min, Vec2::new(w, h));
+        let hover = plate.expand(6.0).contains(cursor);
+        // the plate: mist that swells with its sound, a hazy rim (brighter under the pointer)
+        for k in (0..7).rev() {
+            let grow = 1.0 + k as f32 * 3.4;
+            painter.rect_filled(plate.expand(grow), CornerRadius::same((8.0 + grow) as u8), col(mix3([18, 12, 36], hue, 0.18 + 0.5 * glow), (0.10 + 0.10 * glow) * (1.0 - k as f32 / 7.0).powf(1.4) * open));
+        }
+        painter.rect_filled(plate, CornerRadius::same(8), Color32::from_rgba_unmultiplied(12, 9, 26, (150.0 * open) as u8));
+        let rim = if hover { 0.55 } else { 0.18 + 0.3 * glow };
+        painter.rect_stroke(plate.expand(1.5), CornerRadius::same(9), Stroke::new(1.8, col(hue, rim * open)), egui::StrokeKind::Outside);
+        // the tether to the sky
+        let from = Pos2::new(if right { plate.min.x } else { plate.max.x }, plate.center().y);
+        painter.line_segment([anchor, from], Stroke::new(0.8, col(hue, 0.35 * open)));
+        painter.circle_filled(anchor, 2.5 + 3.0 * glow, col(hue, (0.5 + 0.5 * glow) * open));
+        let tx = plate.min.x + 10.0;
+        stext(painter, Pos2::new(tx, plate.min.y + 8.0), egui::Align2::LEFT_TOP, format!("{}{}", part.to_uppercase(), if muted { "  · MUTED" } else { "" }), FontId::proportional(14.0), col(mix3(hue, [255, 255, 255], 0.4), 0.95 * open));
+        stext(painter, Pos2::new(tx, plate.min.y + 26.0), egui::Align2::LEFT_TOP, sound, FontId::proportional(11.5), col([214, 204, 236], 0.85 * open));
+        // three gauges: fader, pan (from the middle), reverb
+        for (k, (label, v, centred)) in [("VOL", mix[0], false), ("PAN", mix[1], true), ("VERB", mix[2], false)].into_iter().enumerate() {
+            let gx = tx + k as f32 * 58.0;
+            let gy = plate.min.y + 54.0;
+            stext(painter, Pos2::new(gx, gy - 9.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(9.0), col([170, 160, 200], 0.8 * open));
+            let gw = 48.0;
+            painter.line_segment([Pos2::new(gx, gy + 4.0), Pos2::new(gx + gw, gy + 4.0)], Stroke::new(1.0, col([110, 96, 160], 0.4 * open)));
+            let (a0, a1) = if centred { (gx + gw * 0.5, gx + gw * 0.5 + gw * 0.5 * v) } else { (gx, gx + gw * v) };
+            painter.line_segment([Pos2::new(a0.min(a1), gy + 4.0), Pos2::new(a0.max(a1), gy + 4.0)], Stroke::new(2.4, col(hue, 0.85 * open)));
+        }
+    }
+    stext(painter, Pos2::new(c.x, screen.max.y - 40.0), egui::Align2::CENTER_CENTER, "say \"close the orb\" to leave · \"play the sky\" to hear it", FontId::proportional(12.0), col([170, 160, 200], 0.6 * open));
+}
+
+fn mix3(a: [u8; 3], b: [u8; 3], f: f32) -> [u8; 3] {
+    mix(a, b, f)
+}
+
+/// The producer's session for the wizard's view, read at most every two seconds.
+fn wizard_session() -> Option<crate::producer::Session> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, Option<crate::producer::Session>)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((at, s)) = c.as_ref() {
+        if at.elapsed().as_secs_f32() < 2.0 {
+            return s.clone();
+        }
+    }
+    let s = crate::producer::Session::load();
+    *c = Some((std::time::Instant::now(), s.clone()));
+    s
+}
+
+/// Where the Moon's shadow ends across a row of its disc: the terminator's x (disc radius 1,
+/// centre 0, x towards the lit limb) at height `y` (-1..1) for a Moon `lit` (0..1) lit. New: the
+/// terminator sits on the lit limb (all shadow); half: straight down the middle; full: on the far
+/// limb (no shadow). The shadow is everything between the far limb and this.
+pub fn terminator_x(lit: f32, y: f32) -> f32 {
+    (1.0 - 2.0 * lit.clamp(0.0, 1.0)) * (1.0 - y * y).max(0.0).sqrt()
+}
+
+/// The Moon's phase as a shadow reaching into a corner of the screen. The Moon is a huge disc
+/// centred just beyond the top corner, almost all of it off the page; its unlit part falls across
+/// the corner as a soft darkness shaped by the true terminator: a thin crescent of shade near
+/// full, a deep pool near new, nothing at all at full. Waxing (lit from the west after sunset) it
+/// hangs at the top right and its dark limb reaches in leftwards; waning, the top left, reaching
+/// right. The terminator is feathered and shimmers a little; the whole shade breathes slowly.
+pub fn draw_moon_shadow(painter: &egui::Painter, screen: Rect, t: f32) {
+    let sky = crate::sky::shown();
+    let lit = sky.moon_lit as f32;
+    if lit > 0.985 {
+        return;
+    }
+    let big = screen.height() * 0.62;
+    // waxing: top right, shadow towards the left (-x); waning: top left, shadow towards the right
+    let (centre, toward) = if sky.moon_waxing {
+        (Pos2::new(screen.max.x + big * 0.18, screen.min.y - big * 0.22), -1.0f32)
+    } else {
+        (Pos2::new(screen.min.x - big * 0.18, screen.min.y - big * 0.22), 1.0f32)
+    };
+    let breath = 0.92 + 0.08 * (t * 0.21).sin();
+    let deep = 0.46 * breath;
+    let rows = 72;
+    let cols = 28;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=rows {
+        let y = -1.0 + 2.0 * i as f32 / rows as f32;
+        // the far (dark) limb and the terminator, measured along `toward`
+        let limb = (1.0 - y * y).max(0.0).sqrt();
+        let shimmer = 0.018 * ((y * 9.0 + t * 0.35).sin() + 0.6 * (y * 23.0 - t * 0.5).sin());
+        let term = -terminator_x(lit, y) + shimmer; // flipped: positive = into the dark side
+        for j in 0..=cols {
+            let u = j as f32 / cols as f32;
+            // from the terminator out to the far limb
+            let d = term + (limb - term) * u;
+            let p = centre + Vec2::new(toward * d * big, y * big);
+            // feathered: no edge at the terminator (fades in over its first fifth), none at the
+            // limb either, and the shade thins towards the top and bottom of the disc
+            let feather_in = (u / 0.35).clamp(0.0, 1.0);
+            let feather_out = ((1.0 - u) / 0.12).clamp(0.0, 1.0);
+            let a = deep * feather_in.powf(1.6) * feather_out * (1.0 - y.abs().powf(3.0));
+            let a = if limb <= term { 0.0 } else { a };
+            mesh.colored_vertex(p, Color32::from_black_alpha((a * 255.0) as u8));
+        }
+    }
+    let w = (cols + 1) as u32;
+    for i in 0..rows as u32 {
+        for j in 0..cols as u32 {
+            let k = i * w + j;
+            mesh.add_triangle(k, k + 1, k + w);
+            mesh.add_triangle(k + 1, k + w + 1, k + w);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    // moonlight: a pale haze on the lit side of the terminator, brightest at the edge and gone a
+    // quarter of the way to the lit limb, so the curve of the phase reads on a dark screen too
+    let mut glow = egui::Mesh::default();
+    let bands = 14;
+    for i in 0..=rows {
+        let y = -1.0 + 2.0 * i as f32 / rows as f32;
+        let limb = (1.0 - y * y).max(0.0).sqrt();
+        let shimmer = 0.018 * ((y * 9.0 + t * 0.35).sin() + 0.6 * (y * 23.0 - t * 0.5).sin());
+        let term = -terminator_x(lit, y) + shimmer;
+        for j in 0..=bands {
+            let u = j as f32 / bands as f32;
+            // from the terminator back towards the lit limb (never past it)
+            let d = (term - 0.28 * u).max(-limb);
+            let p = centre + Vec2::new(toward * d * big, y * big);
+            let a = 0.10 * breath * (1.0 - u).powf(2.2) * (u / 0.08).clamp(0.0, 1.0).max(0.35) * (1.0 - y.abs().powf(3.0));
+            let a = if limb <= term { 0.0 } else { a };
+            glow.colored_vertex(p, Color32::from_rgba_unmultiplied(206, 198, 255, (a * 255.0) as u8));
+        }
+    }
+    let w = (bands + 1) as u32;
+    for i in 0..rows as u32 {
+        for j in 0..bands as u32 {
+            let k = i * w + j;
+            glow.add_triangle(k, k + 1, k + w);
+            glow.add_triangle(k + 1, k + w + 1, k + w);
+        }
+    }
+    painter.add(egui::Shape::mesh(glow));
+}
+
+/// The chronograph label the pointer opened, kept while the pointer reads it.
+static HELD: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// How far each chronograph label's border has faded in (0..1): in while hovered, out after.
+fn label_hover(name: &'static str, over: bool) -> f32 {
+    use std::sync::Mutex;
+    static FADES: Mutex<Vec<(&'static str, f32)>> = Mutex::new(Vec::new());
+    let mut v = FADES.lock().unwrap();
+    let i = match v.iter().position(|x| x.0 == name) {
+        Some(i) => i,
+        None => {
+            v.push((name, 0.0));
+            v.len() - 1
+        }
+    };
+    let f = &mut v[i].1;
+    *f = if over { (*f + 0.12).min(1.0) } else { (*f - 0.05).max(0.0) };
+    *f
 }
 
 /// The galactic centre's hour angle (radians, 0 = due south at Greenwich) and the Sun's longitude
@@ -1130,8 +1585,11 @@ impl Overlay {
                     shared.ask_open.store(false, Ordering::Relaxed);
                 }
                 use crate::studio::Intent;
+                // the orb's size and the wizard's view, done here (not studio intents)
+                let orb_said = if q.is_empty() { None } else { orb_words(&q) };
                 match crate::studio::route(&q, crate::producer::Session::load().is_some()) {
                     _ if q.is_empty() => {}
+                    _ if orb_said.is_some() => caption(&shared, orb_said.clone().unwrap_or_default()),
                     Intent::Tuner => address_tuner(10.0),
                     Intent::Voice(name) => match crate::config::Voice::from_name(&name) {
                         Some(v) => set_voice(&shared, v),
@@ -1370,6 +1828,7 @@ impl eframe::App for Overlay {
             };
             let age = at.elapsed().as_secs_f32();
             let fade = if age <= FADE_START { 1.0 } else { (1.0 - (age - FADE_START) / (FADE_END - FADE_START)).clamp(0.0, 1.0) };
+            draw_moon_shadow(&painter, screen, t);
             let orb = draw_orb(&painter, screen, t, self.cursor, torch);
             self.orb_rect = orb;
             // the line sits just under the orb's lowest reach, so it doesn't follow its drift
@@ -1399,6 +1858,9 @@ impl eframe::App for Overlay {
         });
         self.orb_opens_line(t);
         self.pill(&ctx, screen, t, acting);
+        if show && screen.is_positive() {
+            self.endless.show(&ctx, screen, t, &self.mist, !CAPTURABLE.load(Ordering::Relaxed));
+        }
         self.update_passthrough(&ctx);
         ctx.request_repaint_after(Duration::from_millis(33));
     }
@@ -1419,6 +1881,31 @@ mod tests {
             assert!((pt.p + pt.n * 5.0 - screen.center()).length() < (pt.p - screen.center()).length() + 1e-3);
         }
         assert!(path.windows(2).all(|w| w[1].s > w[0].s));
+    }
+
+    #[test]
+    fn words_size_the_orb_and_open_the_wizards_view() {
+        assert!(orb_words("make a song").is_none());
+        assert!(orb_words("orb size 2").unwrap().contains("2.00"));
+        assert!(orb_words("orb bigger").unwrap().contains("2.50"));
+        assert!(orb_words("orb size 9").unwrap().contains("3.00"), "clamped");
+        assert!(orb_words("orb reset").unwrap().contains("1.00"));
+        assert!(orb_words("wizard view").is_some() && WIZARD.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(orb_words("close the orb").is_some() && !WIZARD.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_moons_shadow_follows_its_phase() {
+        // new: the terminator is on the lit limb, so the shadow spans the whole disc
+        assert!((terminator_x(0.0, 0.0) - 1.0).abs() < 1e-6);
+        // half: straight down the middle
+        assert!(terminator_x(0.5, 0.3).abs() < 1e-6);
+        // full: on the far limb, no shadow; gibbous: a crescent of shade on the far side
+        assert!((terminator_x(1.0, 0.0) + 1.0).abs() < 1e-6);
+        let g = terminator_x(0.72, 0.0);
+        assert!(g < 0.0 && g > -1.0);
+        // the shadow's width across the middle row is the unlit share of the diameter
+        assert!(((1.0 + g) / 2.0 - 0.28).abs() < 1e-5);
     }
 
     #[test]

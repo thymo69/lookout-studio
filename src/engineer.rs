@@ -88,7 +88,7 @@ pub fn plan(style: Style, part: &str) -> Strip {
 pub fn strip(sess: &Session, part: &str) -> Strip {
     let mut s = plan(sess.spec.style, part);
     // with a sub under it the bass sound leaves the bottom alone
-    if part == "bass" && producer::sub_under(&sess.spec, sess.sounds.get("bass").map(|x| x.as_str())) {
+    if part == "bass" && !sess.deck && producer::sub_under(&sess.spec, sess.sounds.get("bass").map(|x| x.as_str())) {
         s.low = -4.0;
     }
     let d = sess.desk.get(part).copied().unwrap_or([0.0; 4]);

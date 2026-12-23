@@ -18,6 +18,10 @@ pub enum Intent {
     Arrange { session: bool },
     /// make a whole song from scratch (on the timeline unless the words say session)
     Song(String),
+    /// play the sky as an opus, or stop it
+    Sky(bool),
+    /// the endless mix: start, skip, leave…
+    Endless(crate::endless::Ask),
     /// play the Session View song through again
     PlaySong,
     /// listen to the mix; fix = move the faders
@@ -72,6 +76,7 @@ pub const HELP: &str = "say it in plain words:\n\
   the middle drags · make the ending huge · too busy · let it breathe · a slow burn\n\
   more · undo\n\
   remember I like late snares · what have you learned · forget the cowbell\n\
+  play the sky (an opus from tonight's sky) · enter endless (a mix that never stops)\n\
   make a song (whole song as Session View scenes) · turn it into a song · play the song\n\
   put it on the timeline · check the mix · mix it like an engineer · explain the mix\n\
   it's muddy · too boomy · I can't hear the lead · make it wider · more air\n\
@@ -99,6 +104,12 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     let q = q.trim();
     let l = q.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
+    if let Some(on) = crate::skyplay::asked(q) {
+        return Intent::Sky(on);
+    }
+    if let Some(a) = crate::endless::words(q, crate::endless::on()) {
+        return Intent::Endless(a);
+    }
     // "flip a vocal sample" with nothing open starts something from one
     if !has_session && ["flip ", "chop ", "sample "].iter().any(|w| l.starts_with(w)) && crate::flip::wants(q) {
         return Intent::Sketch(q.to_string());
@@ -406,6 +417,12 @@ fn take(req: &str, song: bool, sky_now: &crate::sky::Sky, recent: &[theory::Fing
     take
 }
 
+/// A song idea for the endless mix: what to play and on which sounds (nothing said or learned).
+pub fn idea(req: &str, recent: &[theory::Fingerprint]) -> (producer::Spec, std::collections::BTreeMap<String, String>) {
+    let t = compose(req, true, &crate::sky::now(), recent);
+    (t.spec, t.sounds)
+}
+
 /// A fresh beat's spec for callers without a session to talk through (the `daw_sketch` tool).
 pub fn fresh_spec(req: &str) -> producer::Spec {
     let t = compose(req, false, &crate::sky::now(), &theory::recent());
@@ -415,7 +432,30 @@ pub fn fresh_spec(req: &str) -> producer::Spec {
 
 pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     let no_sketch = || "no sketch yet: ask for a beat first (\"make a beat\")".to_string();
+    // while the endless mix has the desk, new songs join its queue and changes go to the next one;
+    // whatever else would write into Live waits until it's over
+    if crate::endless::on() {
+        match &i {
+            Intent::Sketch(req) | Intent::Song(req) => return Some(crate::endless::add(req)),
+            Intent::Change(req) => {
+                return Some(match crate::endless::id_at(1) {
+                    Some(id) => format!("the next one: {}", crate::endless::say(id, req)),
+                    None => "the queue is still filling: try again in a moment".into(),
+                })
+            }
+            Intent::Arrange { .. } | Intent::PlaySong | Intent::Check { .. } | Intent::Recreate(..) | Intent::FromLoop(_) | Intent::LearnSounds(_) | Intent::Versions(_) | Intent::Version { .. } | Intent::Undo => {
+                return Some("the endless mix has the desk: \"leave endless\" first".into());
+            }
+            _ => {}
+        }
+    }
+    // a song or beat of its own ends the opus's hold on the chronograph
+    if matches!(i, Intent::Sketch(_) | Intent::Song(_) | Intent::Arrange { .. } | Intent::PlaySong | Intent::Recreate(..)) {
+        crate::skyplay::halt();
+    }
     let r = match i {
+        Intent::Sky(on) => if on { crate::skyplay::play(say) } else { crate::skyplay::stop() },
+        Intent::Endless(a) => return Some(crate::endless::run(a)),
         Intent::Sketch(req) => {
             let Take { spec, sounds, brief, leaned, sky, print } = compose(&req, false, &crate::sky::now(), &theory::recent());
             say(format!("sketching: {} ({sky}){}", if req.is_empty() { "something new" } else { &req }, learned_note(&leaned)));
@@ -609,6 +649,8 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
             crate::ears::stop();
             crate::jam::set_on(false);
             producer::stop_song();
+            crate::endless::stop();
+            crate::skyplay::halt();
             if let Ok(d) = crate::osc::Daw::connect() {
                 let _ = d.send("/live/song/stop_playing", &[]);
                 let _ = d.send("/live/song/stop_all_clips", &[]);

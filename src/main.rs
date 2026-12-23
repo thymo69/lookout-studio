@@ -28,6 +28,9 @@ mod mixcheck;
 mod recreate;
 mod shape;
 mod sky;
+mod skyplay;
+mod endless;
+mod endless_view;
 mod studio;
 mod tray;
 mod bands;
@@ -272,6 +275,11 @@ fn main() -> eframe::Result {
     };
     let hold = shared.clone();
     let capturable = cfg.capturable;
+    overlay::CAPTURABLE.store(capturable, std::sync::atomic::Ordering::Relaxed);
+    // (for screenshots: open the endless mix at the start, from these words)
+    if let Ok(w) = std::env::var("LOOKOUT_ENDLESS") {
+        endless::start(&w);
+    }
     let font = cfg.font;
     let result = eframe::run_native(
         "Lookout",

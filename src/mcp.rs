@@ -40,6 +40,8 @@ fn tools() -> Value {
         t("daw_change", "Change the last sketch in plain words and rebuild it in Live: 'darker', 'busier hats', 'swap the piano for a pad', 'louder drums', 'more reverb on the lead', 'pan the chords left', 'no bass', 'add a lead', 'faster' / '92 bpm', 'in F minor', 'make a chorus' (a new scene), 'another take'. play defaults to true.", json!({"request": {"type": "string"}, "play": {"type": "boolean"}}), json!(["request"])),
         t("daw_arrange", "Lay the last sketch out as a whole song on Live's arrangement timeline: intro, verse, chorus (drop for dance styles), breakdown, chorus, outro, each section built into its own scene and copied along the timeline. play=true starts it from the top.", json!({"play": {"type": "boolean"}}), json!([])),
         t("daw_check", "The producer checks its own mix by ear: plays the current section, records what Live sends to the speakers, reads every Lookout track's meter, and reports tempo, key, loudness, clipping, low end and each part's balance; fix=true (default) moves the faders that are off, up to `passes` (default 2) listens. device = the output Live plays to (part of its name; default LOOKOUT_DAW_OUT or the Windows default). seconds = how long to listen (default one loop, 6-16 s). parts=true (default) then solos each part for 4-6 s: which part strays out of key (with a sound to swap to), who carries the low end, chords muddying the bass.", json!({"parts": {"type": "boolean"}, "fix": {"type": "boolean"}, "passes": {"type": "integer"}, "device": {"type": "string"}, "seconds": {"type": "number"}}), json!([])),
+        t("sky_play", "Play the sky in Live: an opus of about nine minutes in seven movements, written from the real sky between tonight and the Moon's return. Keys follow the Moon round the circle of fifths, the theme is tonight's planets read round the zodiac, the aspects choose the chords, the full moon is the climax and the new moon the dark movement. Seven tracks (strings, celesta, low strings, harp, horn, choir, drums), laid out on the timeline. At Live's track limit it removes empty tracks and Lookout's own older ones. on=false stops it; dry_run=true only describes it.", json!({"on": {"type": "boolean"}, "dry_run": {"type": "boolean"}}), json!([])),
+        t("endless", "The endless mix: Lookout keeps a queue of song ideas, writes the next one on a silent second deck and mixes into it without a gap. do = start (words: what to open with), status, add (words: a song idea), change (line 1-5, words: a change or a new idea, or a button: more energy, less energy, switch the vibe, darker, brighter, longer, shorter, another take), front (line), remove (line), skip (mix now), hold (keep this one going), last (this song is the last), stop. It runs in the program that starts it: say \"enter endless\" on the overlay's own line to get the window.", json!({"do": {"type": "string"}, "words": {"type": "string"}, "line": {"type": "integer"}}), json!(["do"])),
         t("sky_chart", &format!("A pocket sky chart from the clock alone (no location): the geocentric ecliptic longitude, sign, latitude, angle from the Sun and from the galactic centre, and distance of the Sun, Moon, the planets and Pluto; the Moon's phase; the galactic centre's hour angle; close pairs. About 0.5 degrees accurate for 1800-2050, microseconds to compute. date = \"YYYY-MM-DD\" or \"YYYY-MM-DD HH:MM\" (UTC; default now). How to check a number by hand: {}", crate::sky::METHOD), json!({"date": {"type": "string"}}), json!([])),
         t("studio_say", "Say it like the artist would, in plain words, and Lookout does it in Ableton Live through the same router as its input line: \"make a lofi hiphop beat\", \"make it darker\", \"turn it into a song\", \"check the mix\", \"listen to this track and rebuild it\", \"jam with me\", \"stop\". Returns what it did, or how it understood the words when nothing matched.", json!({"request": {"type": "string"}}), json!(["request"])),
         t("daw_recreate", "Listen to a track and recreate it in Ableton Live: NoiseNerd finds tempo (with swing), key, kick/snare/hat hits, the bass line and the melody with chords; Lookout writes song-long drums, bass, chords and lead clips (a new scene, and the arrangement from bar 1) with sounds for a style. file = an audio file (wav, mp3, flac, ogg), or record_seconds (10-600) of what device plays (default \"default\" = the Windows default output; loopback:NAME for another output). style (optional; guessed from tempo and key). dry_run=true only reports what was heard.", json!({"file": {"type": "string"}, "record_seconds": {"type": "number"}, "device": {"type": "string"}, "style": {"type": "string"}, "play": {"type": "boolean"}, "dry_run": {"type": "boolean"}}), json!([])),
@@ -248,6 +250,40 @@ fn call_tool(name: &str, a: &Value) -> Value {
                 }
                 Err(e) => fail(e.to_string()),
             }
+        }
+        "sky_play" => {
+            if a["dry_run"].as_bool().unwrap_or(false) {
+                return text(crate::skyplay::describe());
+            }
+            let steps = std::sync::Mutex::new(Vec::new());
+            let r = if a["on"].as_bool().unwrap_or(true) { crate::skyplay::play(&|m| steps.lock().unwrap().push(m)) } else { crate::skyplay::stop() };
+            match r {
+                Ok(s) => text(s),
+                Err(e) => fail(e.to_string()),
+            }
+        }
+        "endless" => {
+            let words = a["words"].as_str().unwrap_or("");
+            let line = || crate::endless::id_at(a["line"].as_u64().unwrap_or(1) as usize);
+            let said = match a["do"].as_str().unwrap_or("status") {
+                "start" => crate::endless::start(words),
+                "add" => crate::endless::add(words),
+                "change" => line().map(|id| crate::endless::say(id, words)).unwrap_or_else(|| "no such line".into()),
+                "front" => {
+                    line().map(crate::endless::first);
+                    crate::endless::report()
+                }
+                "remove" => {
+                    line().map(crate::endless::remove);
+                    crate::endless::report()
+                }
+                "skip" => crate::endless::skip(),
+                "hold" => crate::endless::hold(),
+                "last" => crate::endless::last_song(true),
+                "stop" => crate::endless::run(crate::endless::Ask::Leave),
+                _ => crate::endless::report(),
+            };
+            text(said)
         }
         "sky_chart" => match a["date"].as_str() {
             None | Some("") => text(crate::sky::now().chart()),

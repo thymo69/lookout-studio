@@ -2,6 +2,7 @@
 tracks, scenes, clips, devices and the Arrangement in memory and counts the messages.
 
     python bench/fake-live.py path/to/lookout-studio.exe
+    python bench/fake-live.py --serve 120      only answer, for this many seconds, then say what was heard
 
 Live can stay open: this uses ports of its own. It makes a song, then asks for changes, and checks
 that every section and the timeline followed. It runs in a throwaway profile.
@@ -49,10 +50,16 @@ class Live(threading.Thread):
         self.fired, self.unknown, self.errors, self.tuned = [], set(), [], {}
         self.tempo, self.playing = 120.0, 0
         self.t0, self.vol, self.first = time.time(), {}, {}
+        # the playhead counts on from here at the tempo of the moment (SPEED=1: at Live's own pace)
+        self.speed, self.pos, self.when = float(os.environ.get("SPEED", 8)), 0.0, time.time()
+        self.sounding, self.log = {}, []
 
     def beat(self):
-        s = time.time() - self.t0
-        return (s if s < 5 else 5 + (s - 5) * 8) * self.tempo / 60 if self.playing else 0.0
+        now = time.time()
+        fast = self.speed if now - self.t0 > 5 else 1.0
+        if self.playing: self.pos += (now - self.when) * fast * self.tempo / 60
+        self.when = now
+        return self.pos if self.playing else 0.0
 
     def meter(self, i):
         part = self.tracks[i]["name"].replace("Lookout ", "")
@@ -95,18 +102,27 @@ class Live(threading.Thread):
         if x == "/live/song/get/is_playing": return [self.playing]
         if x == "/live/song/get/tempo": return [self.tempo]
         if x == "/live/song/get/current_song_time": return [self.beat()]
-        if x == "/live/song/set/current_song_time": self.t0 = time.time(); return
-        if x == "/live/song/stop_playing": self.playing = 0; return
+        if x == "/live/song/set/current_song_time": self.t0, self.pos, self.when = time.time(), float(a[0]), time.time(); return
+        if x == "/live/song/stop_playing": self.beat(); self.playing = 0; return
+        if x == "/live/song/stop_all_clips": self.sounding.clear(); return
+        if x == "/live/track/stop_all_clips": self.sounding.pop(a[0], None); return
         if x == "/live/track/get/output_meter_level": return [a[0], self.meter(a[0]) if self.playing else 0.0]
         if x == "/live/track/set/volume": self.vol[a[0]] = a[1]; return
         if x == "/live/track/get/volume": return [a[0], self.vol.get(a[0], 0.85)]
-        if x == "/live/clip/fire": self.playing = 1; return
+        if x == "/live/clip/fire":
+            assert (a[0], a[1]) in C, f"no clip at {a}"
+            if not self.playing: self.pos, self.when, self.playing = 0.0, time.time(), 1
+            self.sounding[a[0]] = a[1]
+            self.log.append((round(self.beat(), 1), T[a[0]]["name"].replace("Lookout ", ""), a[1], round(self.tempo, 1)))
+            return
         if x == "/live/song/delete_track":
             T.pop(a[0])
-            for k in [k for k in C if k[0] == a[0]]: C.pop(k)
+            # the tracks after it move along
+            moved = {(k[0] - (k[0] > a[0]), k[1]): v for k, v in C.items() if k[0] != a[0]}
+            C.clear(); C.update(moved)
             return
-        if x == "/live/song/set/tempo": self.tempo = a[0]; return
-        if x == "/live/song/start_playing": self.playing, self.t0 = 1, time.time(); return
+        if x == "/live/song/set/tempo": self.beat(); self.tempo = a[0]; return
+        if x == "/live/song/start_playing": self.playing, self.t0, self.when = 1, time.time(), time.time(); return
         if x == "/live/song/create_scene": self.scenes.append(""); return
         if x == "/live/song/create_midi_track": T.append({"name": "MIDI", "dev": []}); return
         if x == "/live/track/set/name": T[a[0]]["name"] = a[1]; return
@@ -153,6 +169,12 @@ def main():
     exe = sys.argv[1]
     live = Live()
     live.start()
+    if exe == "--serve":
+        time.sleep(float(sys.argv[2]))
+        print("tracks", [(t["name"], t["dev"][:1]) for t in live.tracks])
+        print("launched:", *live.log, sep="\n  ")
+        print("errors:", live.errors[:10], "unanswered:", sorted(live.unknown))
+        return
     tmp = tempfile.mkdtemp()
     # a throwaway profile: the real session and memory stay as they are
     os.environ["USERPROFILE"] = tmp
