@@ -2071,11 +2071,16 @@ pub(crate) fn revise_one(sess: &mut Session, request: &str) -> Vec<String> {
     // energy
     let mix_words = ["louder", "quieter", "softer", "turn", "reverb", "wet", "dry", "pan", "level", "volume"];
     let is_mix = mix_words.iter().any(|w| has(w));
-    if ["busier", "busy", "more energy", "harder", "more drive", "more going on", "pick it up", "more hats", "faster hats", "more chops", "chop it up", "choppier", "more stutter", "slap", "bang", "knock", "punchier", "bouncier", "more bounce", "hit harder", "hits harder", "go harder", "more hype", "groovier", "crispier", "rowdier"].iter().any(|w| has(w)) {
+    // "overly busy", "it's a bit busy": a complaint, not a wish
+    let crowded = {
+        let w: Vec<&str> = t.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+        w.windows(2).any(|p| ["busy", "crowded", "cluttered"].contains(&p[1]) && ["too", "overly", "over", "so", "less", "bit", "little", "kinda", "pretty", "very", "really", "way", "as", "it's", "its", "is", "sounds", "feels"].contains(&p[0]))
+    };
+    if !crowded && ["busier", "busy", "more energy", "harder", "more drive", "more going on", "pick it up", "more hats", "faster hats", "more chops", "chop it up", "choppier", "more stutter", "slap", "bang", "knock", "punchier", "bouncier", "more bounce", "hit harder", "hits harder", "go harder", "more hype", "groovier", "crispier", "rowdier"].iter().any(|w| has(w)) {
         spec.energy = (spec.energy + 1).min(2);
         did.push("busier".into());
     }
-    if ["sparser", "simpler", "calmer", "chill", "less busy", "laid back", "laid-back", "emptier", "fewer", "stripped", "smoother", "silkier", "more chill", "vibier", "floatier", "airier", "mellower", "softer groove", "lazier"].iter().any(|w| has(w)) && !is_mix {
+    if crowded || ["sparser", "simpler", "calmer", "chill", "less busy", "laid back", "laid-back", "emptier", "fewer", "stripped", "smoother", "silkier", "more chill", "vibier", "floatier", "airier", "mellower", "softer groove", "lazier"].iter().any(|w| has(w)) && !is_mix {
         spec.energy = (spec.energy - 1).max(-2);
         did.push("sparser".into());
     }
@@ -3962,6 +3967,12 @@ mod tests {
     fn plain_word_changes() {
         let mut s = sess("lofi in D minor at 85 bpm");
         assert_eq!(revise(&mut s, "darker, and busier hats"), vec!["darker", "busier"]);
+        for w in ["it's a bit overly busy", "too busy", "this is so busy", "less busy", "it sounds crowded"] {
+            let mut s = Session::new(parse_request("jungle"), 0);
+            let was = s.spec.energy;
+            revise(&mut s, w);
+            assert!(s.spec.energy < was, "{w}");
+        }
         assert_eq!((s.spec.dark, s.spec.energy), (1, 1));
         assert_eq!(revise(&mut s, "swap the piano for a pad"), vec!["chords → Warm Analog Pad"]);
         assert_eq!(s.sounds.get("chords").map(|x| x.as_str()), Some("sounds:Warm Analog Pad"));
