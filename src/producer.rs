@@ -1701,7 +1701,8 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
         (Lofi, "chords") => &["Tape Flutter"],
         (Lofi, "lead") => &["Vintage Tape Channel"],
         (House, "drums") => &["Mix Gel"],
-        (House, "chords") => &["Trem Ghost Pump"],
+        // (no "Trem Ghost Pump": the sidechain already pumps them)
+        (House, "chords") => &["Warm Ensemble"],
         (House, "lead") => &["Ping"],
         (HipHop, "drums") => &["A Bit Warmer"],
         (HipHop, "chords") => &["Tape Flutter"],
@@ -1728,7 +1729,8 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
 /// Is this device one of the producer's effects (for any style)? Those get swapped on a restyle;
 /// anything else on the track is the user's and stays.
 pub fn is_our_fx(dev: &str) -> bool {
-    crate::engineer::is_desk(dev) || Style::ALL.iter().any(|st| PARTS.iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
+    // (the tremolo is in older sets)
+    crate::engineer::is_desk(dev) || dev.eq_ignore_ascii_case("Trem Ghost Pump") || Style::ALL.iter().any(|st| PARTS.iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
 }
 
 /// Make the effects after the instrument match `want`: remove the producer's old ones, add the new.
@@ -1752,8 +1754,24 @@ fn blend(effect: &str, part: &str) -> Option<f32> {
     })
 }
 
+/// What a sound's peak doesn't say about how loud it is, in dB: one that rings on is louder, one
+/// that is gone at once is quieter. A club's hook is short notes, so nothing gets to ring there.
+fn rings(style: Style, part: &str, hold: f32) -> f32 {
+    let r = (hold - 0.4) * 10.0;
+    match part {
+        "lead" if crate::theory::dance(style) => r.min(0.0),
+        "lead" => r,
+        "chords" => (r * 2.0).min(0.0),
+        _ => 0.0,
+    }
+}
+
 /// Bring back the dry sound of effects that came all wet.
 fn undrown(d: &Daw, track: usize, part: &str, devs: &[String]) {
+    // this one adds 4 dB on top of the level the desk just set: the kick hits the ceiling
+    if let Some(i) = devs.iter().position(|x| x.eq_ignore_ascii_case("Mix Gel")) {
+        let _ = d.send("/live/device/set/parameter/value", &[Arg::Int(track as i32), Arg::Int(i as i32), Arg::Int(7), Arg::Float(0.0)]);
+    }
     for (i, dev) in devs.iter().enumerate() {
         let Some(mix) = blend(dev, part).filter(|_| is_our_fx(dev)) else { continue };
         let mut b = Batch::default();
@@ -2387,9 +2405,7 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
         if let Some(db) = devs.first().and_then(|x| crate::dig::level(x)) {
             crate::engineer::stage(d, s.style, part, track, &devs, db);
         } else if let Some(p) = devs.first().and_then(|x| crate::ears::known().heard.get(x).copied()) {
-            // a sound that rings on is louder than its peak says
-            let rings = if part == "lead" { (p.hold - 0.4) * 10.0 } else { 0.0 };
-            crate::engineer::stage(d, s.style, part, track, &devs, p.db + rings);
+            crate::engineer::stage(d, s.style, part, track, &devs, p.db + rings(s.style, part, p.hold));
         }
         let pump = if sess.nofx.contains(part) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
         if let Some(r) = sidechain_on(d, track, &devs, s.style, part, s.bpm, pump) {
@@ -4132,6 +4148,14 @@ mod tests {
                 assert_eq!(has("sub"), has("bass") && ["drop", "chorus", "solo"].contains(&sec.kind.as_str()), "{}", sec.kind);
             }
         }
+    }
+
+    #[test]
+    fn short_sounds_are_not_taken_for_loud_ones() {
+        assert_eq!(rings(Style::House, "lead", 0.84), 0.0);
+        assert!(rings(Style::Synthwave, "lead", 0.84) > 4.0);
+        assert!(rings(Style::House, "chords", 0.05) < -3.0 && rings(Style::House, "chords", 0.9) == 0.0);
+        assert!(is_our_fx("Trem Ghost Pump") && !fx(Style::House, "chords").contains(&"Trem Ghost Pump"));
     }
 
     #[test]

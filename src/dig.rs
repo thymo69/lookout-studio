@@ -160,8 +160,9 @@ fn pad_starts() -> Vec<usize> {
 }
 
 fn half(s: &str) -> u16 {
-    // steady between runs and versions
-    s.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)).to_be_bytes()[..].chunks(2).fold(0, |h, c| h ^ u16::from_be_bytes([c[0], c[1]]))
+    // steady between runs; a kit balanced another way needs another start here, or the copy made
+    // before (a saved song may be playing it) would be taken for it
+    s.bytes().fold(0x811c_9dc6u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)).to_be_bytes()[..].chunks(2).fold(0, |h, c| h ^ u16::from_be_bytes([c[0], c[1]]))
 }
 
 /// Folders that hold a whole drum set.
@@ -399,15 +400,9 @@ fn leaning(spec: &Spec, part: &str) -> (f32, &'static str) {
         },
         "chords" => {
             let hits = crate::theory::comp(spec.style, roll.comp, spec.style == Style::Ambient, false);
-            let mut shapes: BTreeSet<Vec<u8>> = BTreeSet::new();
-            for c in crate::theory::harmony(spec).unwrap_or_default().iter().flat_map(|b| std::iter::once(&b.first).chain(&b.second)) {
-                let mut v: Vec<u8> = c.iter().map(|p| (p + 12 - c[0] % 12) % 12).collect();
-                v.sort();
-                shapes.insert(v);
-            }
             if hits.iter().any(|h| h.1 >= 0.6) {
                 (0.0, "the chords are held, and a recorded stab is over at once")
-            } else if shapes.len() == 1 {
+            } else if crate::theory::shapes(spec) == 1 {
                 (if sampler { 0.75 } else { 0.4 }, "short stabs, all the same shape of chord")
             } else if w.iter().take(2).any(|w| ["rave", "jungle"].contains(w)) {
                 (0.55, "one recorded chord moved up and down is how rave does it")
@@ -618,6 +613,18 @@ fn loudest(x: &[[f32; 2]]) -> f32 {
     x.chunks(220).map(|c| (c.iter().map(|s| (s[0] * s[0] + s[1] * s[1]) / 2.0).sum::<f32>() / c.len() as f32).sqrt()).fold(1e-6, f32::max)
 }
 
+/// How loud it is to the ear: its loudest 50 ms, without the lows we hardly hear.
+fn heard(x: &[[f32; 2]]) -> f32 {
+    let k = (-std::f32::consts::TAU * 700.0 / SR).exp();
+    let (mut low, mut v) = (0.0f32, Vec::with_capacity(x.len()));
+    for s in x {
+        let m = (s[0] + s[1]) / 2.0;
+        low = m + (low - m) * k;
+        v.push((m - low) * (m - low));
+    }
+    v.chunks((SR * 0.05) as usize).map(|c| (c.iter().sum::<f32>() / (SR * 0.05)).sqrt()).fold(1e-6, f32::max)
+}
+
 fn peak(x: &[[f32; 2]]) -> f32 {
     x.iter().fold(1e-6, |m, s| m.max(s[0].abs()).max(s[1].abs()))
 }
@@ -677,11 +684,14 @@ fn bake(items: &[Item], name: &str) -> anyhow::Result<Stereo> {
     if name.starts_with("Kit ") {
         let hits = kit(items, id).ok_or_else(|| anyhow::anyhow!("the samples of {} aren't there any more", plain(name)))?;
         let mut out: Stereo = Vec::new();
-        for ((_, secs, db), i) in PADS.iter().zip(hits) {
+        for (n, ((_, secs, db), i)) in PADS.iter().zip(hits).enumerate() {
             // a hair short, so the next hit's attack is its own
             let mut x = i.and_then(|i| hit(i, secs - 0.01).ok()).unwrap_or_default();
             // as loud as its place in the kit, short of clipping against the others
             let gain = (10f32.powf(db / 20.0) * 0.4 / loudest(&x)).min(10f32.powf(db / 20.0) * 1.4 / peak(&x));
+            // and no louder to the ear than the kit can carry: a bright one that rings would
+            // drown the kick, which is mostly felt
+            let gain = if n == 0 { gain } else { gain.min(10f32.powf((db - 19.0) / 20.0) / heard(&x)) };
             x.iter_mut().for_each(|s| *s = [s[0] * gain, s[1] * gain]);
             x.resize((secs * SR) as usize, [0.0; 2]);
             out.extend(x);

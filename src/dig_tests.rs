@@ -274,3 +274,24 @@ fn who_plays_what() {
     }
     println!("{:?} for 240 takes", t0.elapsed());
 }
+
+#[test]
+fn a_ringing_hat_stays_under_the_kick() {
+    let lib = library("balance");
+    let mut lib: Vec<Item> = lib.into_iter().filter(|i| i.path.contains("Hard-")).collect();
+    // one folder, one drum set
+    let dir = std::env::temp_dir().join(format!("lookout-balance-{}", std::process::id())).join("Hard");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in lib.iter_mut() {
+        let to = dir.join(format!("{}.wav", i.name().rsplit('-').next().unwrap()));
+        std::fs::copy(&i.path, &to).unwrap();
+        i.path = to.to_string_lossy().replace('\\', "/");
+    }
+    let spec = parse_request("a gabber beat at 170");
+    let x = bake(&lib, &kit_label(&lib, &spec, "gabber", &[], &mut Rand(1)).unwrap()).unwrap();
+    let starts = pad_starts();
+    let pad = |n: usize| &x[starts[n]..starts[n + 1]];
+    let db = |v: f32| 20.0 * v.log10();
+    assert!(db(heard(pad(6))) < -27.5 && db(heard(pad(10))) < -27.5, "hats {} {}", db(heard(pad(6))), db(heard(pad(10))));
+    assert!(db(loudest(pad(0))) > -12.0, "the kick is as it was");
+}

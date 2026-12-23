@@ -320,6 +320,10 @@ fn fit(name: &str, fam: Family, t: Traits, part: &str, a: &Ask, real_genre: bool
     if part == "chords" {
         s += if a.stabs { -1.2 * t.hold as f32 } else { 1.2 * t.hold as f32 };
     }
+    // a sweep is an effect: a tune gets lost in it
+    if part == "lead" && ["noise", "sweep"].iter().any(|w| name.to_lowercase().contains(w)) {
+        s -= 5.0;
+    }
     if part == "bass" {
         s += plays_line(name, a.bass);
     }

@@ -267,6 +267,19 @@ pub fn harmony(spec: &Spec) -> Option<Vec<BarChord>> {
     Some(bars)
 }
 
+/// How many shapes of chord a take plays, all its sections counted: 1 = one chord moved about.
+pub fn shapes(spec: &Spec) -> usize {
+    let kinds: std::collections::BTreeSet<&str> = spec.form.iter().map(|s| s.kind.as_ref()).collect();
+    let parts: Vec<Spec> = if kinds.is_empty() { vec![spec.clone()] } else { kinds.iter().map(|k| crate::producer::section_spec(spec, k).0).collect() };
+    let mut all = std::collections::BTreeSet::new();
+    for c in parts.iter().filter_map(harmony).flatten().flat_map(|b| std::iter::once(b.first).chain(b.second)) {
+        let mut v: Vec<u8> = c.iter().map(|p| (p + 12 - c[0] % 12) % 12).collect();
+        v.sort();
+        all.insert(v);
+    }
+    all.len()
+}
+
 /// Open up a close voicing: the second voice from the top drops an octave, unless that would
 /// put it down among the bass.
 pub fn drop2(v: &[u8]) -> Vec<u8> {
@@ -879,6 +892,17 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
     // chords written out in the words are played as written
     harmony::give(spec, text, true);
     harmony::colour(spec, text, genre);
+    // a preset that plays a chord from one key plays the same one everywhere
+    if !asked.contains_key("chords") && shapes(spec) != 1 {
+        for _ in 0..12 {
+            let now = spec.roll.as_ref().and_then(|r| r.sounds.get("chords")).cloned().unwrap_or_default();
+            if !crate::ears::one_key(now.split_once(':').map(|x| x.1).unwrap_or(&now)) {
+                break;
+            }
+            let other = band(spec, genre, comp_n, bass, wabi, asked, used, r).remove("chords");
+            spec.roll.as_mut().unwrap().sounds.extend(other.map(|s| ("chords".to_string(), s)));
+        }
+    }
     let touches = crate::engineer::roll(spec, &t);
     spec.roll.as_mut().unwrap().touches = touches;
     crate::flip::roll(spec, &t, asked, used);
@@ -1149,7 +1173,7 @@ pub fn describe(spec: &Spec) -> String {
     if r.wabi {
         v.push("wabi-sabi: loose, sparse, worn tape, left a little unfinished".into());
     }
-    format!("this take: {}{}", if r.genre.is_empty() { String::new() } else { format!("{} · ", r.genre) }, v.join(" · "))
+    crate::dig::clean(&format!("this take: {}{}", if r.genre.is_empty() { String::new() } else { format!("{} · ", r.genre) }, v.join(" · ")))
 }
 
 #[cfg(test)]
