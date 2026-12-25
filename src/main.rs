@@ -3,6 +3,7 @@
 
 mod act;
 mod bench;
+mod bluetooth;
 mod agent;
 mod capture;
 mod config;

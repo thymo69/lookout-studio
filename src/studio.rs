@@ -57,6 +57,8 @@ pub enum Intent {
     Remember(String),
     Forget(String),
     Recall(String),
+    /// find, connect or pair a Bluetooth speaker
+    Bluetooth(crate::bluetooth::Ask),
     /// show the note for a while
     Tuner,
     Help,
@@ -92,7 +94,8 @@ pub const HELP: &str = "say it in plain words:\n\
   what is a secondary dominant · why does this chord work · explain the bass · what scale is this\n\
   study C:\\music\\song.mp3 · make a song like the reference · learn the sounds\n\
   listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
-  build on what I'm playing · jam with me · stop jamming · what note is this · stop";
+  build on what I'm playing · jam with me · stop jamming · what note is this · stop\n\
+  find bluetooth devices · connect to the speaker · pair with the …";
 
 fn on_off(rest: &str) -> Option<bool> {
     match rest.trim() {
@@ -109,6 +112,9 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
     if let Some(on) = crate::skyplay::asked(q) {
         return Intent::Sky(on);
+    }
+    if let Some(a) = crate::bluetooth::words(q) {
+        return Intent::Bluetooth(a);
     }
     if let Some(a) = crate::endless::words(q, crate::endless::on()) {
         return Intent::Endless(a);
@@ -472,6 +478,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     }
     let r = match i {
         Intent::Sky(on) => if on { crate::skyplay::play(say) } else { crate::skyplay::stop() },
+        Intent::Bluetooth(a) => crate::bluetooth::run(a, say),
         Intent::Endless(a) => return Some(crate::endless::run(a)),
         Intent::Sketch(req) => {
             let Take { spec, sounds, brief, leaned, sky, print } = compose(&req, false, &crate::sky::now(), &theory::recent());
