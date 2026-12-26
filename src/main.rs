@@ -37,12 +37,14 @@ mod endless_view;
 mod studio;
 mod tray;
 mod bands;
+mod audio;
 mod automation;
 mod bass;
 mod brief;
 mod lingo;
 mod theory;
 mod harmony;
+mod heavy;
 mod genres;
 mod palette;
 mod ears;
@@ -244,18 +246,11 @@ fn main() -> eframe::Result {
             *shared.status.lock().unwrap() = format!("watch: {e}");
         }
     }
-    // the stream must live as long as the overlay
-    let _studio = if cfg.studio {
-        match live::start(cfg.input.clone(), cfg.midi_out.clone(), cfg.gate) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                *shared.status.lock().unwrap() = format!("studio: {e}");
-                None
-            }
+    if cfg.studio {
+        if let Err(e) = live::start(cfg.input.clone(), cfg.midi_out.clone(), cfg.gate) {
+            *shared.status.lock().unwrap() = format!("studio: {e}");
         }
-    } else {
-        None
-    };
+    }
     // one overlay at a time: a second copy would fight over the hotkeys and Ableton's reply port
     {
         use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};

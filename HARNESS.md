@@ -426,6 +426,16 @@ Rules, no model, like the rest.
 - **Genres** added: speed garage, future garage, bass house, donk, UK bass, brostep, deep dubstep, nu
   skool breaks; uplifting, progressive, tech and hard trance; old school EBM, futurepop, aggrotech,
   electro industrial, new beat. Each has its own beats, forms, chords and bass lines.
+- **Heavy styles** (`src/heavy.rs`): metal, thrash, grindcore, mathcore ("math metal"), djent, death, black,
+  doom, sludge and groove metal, metalcore, powerviolence, crust and hardcore punk, noise rock. Each is a band:
+  one riff that guitar, bass and kick play together, under a beat with its own feel (skank, double kick,
+  blast, bomb blast, D-beat, half-time, slow). The riff and the feel change with the section, breakdowns
+  keep the whole band and drop to half-time. The guitar is fuzz (Heavy Tube into Basic Heavy Guitar Amp, gain
+  all the way up); the bass growls over a clean sub that ducks for the kick; the kick is a deep 808 tuned to the
+  song's root (its own Lookout kick track), a main hit and two quiet ghosts wherever there is room. Most
+  sections change time signature (7/8 7/8 7/8 11/8, 5/4 3/4 5/4 3/4...): the bars of a phrase add up to four of
+  4/4, so Live's own display stays in 4/4. Grindcore songs are over in 15 to 110 seconds. Rules, no
+  recordings. `cargo test heavy_to_read -- --ignored --nocapture` prints them as grids.
 - **Drop tricks** (touches): fake drop, stripped drop, half-time switch, bass and chords trading places,
   gated chords, bass switch-up, octave dive, triplet fill.
 - **Sample flipping**: a loop from Live's library (or yours: "flip my choir recording", if it's in Live's
@@ -448,6 +458,17 @@ Rules, no model, like the rest.
 `TAKE="uk garage" cargo test flip::tests::takes_to_read -- --ignored --nocapture` prints takes as grids.
 `LOOPS=<Core Library/Samples/Loops/Tonal> cargo test hears_the_loops -- --ignored --nocapture` compares
 the key it hears with the key each loop is labelled with.
+
+## Audio devices (`src/audio.rs`)
+
+- Each device's kind comes from its name (speakers, headphones, interface, Bluetooth, screen, virtual
+  cable). Windows' own choice is used, unless it is a virtual cable and there is a real device.
+- **Live without a working output** says it plays while its clock stands still. Lookout checks that after
+  starting a sketch or song, before a mix check and when learning sounds, and names the output to pick.
+  It can't pick it for you: Live has no remote control for that setting.
+- **Where Live plays**: when Windows' output is silent, every output is listened to at once and the one
+  with sound is remembered until it goes away. `LOOKOUT_DAW_OUT` still overrides it.
+- The listening (`--input`) opens again within a few seconds when its device goes or Windows switches.
 
 ## Your own samples (`src/samples.rs`, `src/dig.rs`)
 

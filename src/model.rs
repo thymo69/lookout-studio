@@ -178,9 +178,7 @@ fn finish(cfg: &Config, content: Value) -> Value {
         "max_tokens": cfg.max_tokens,
         "messages": [{"role": "user", "content": content}],
     });
-    if cfg.think_off {
-        body["chat_template_kwargs"] = json!({"enable_thinking": false});
-    }
+    cfg.thinking(&mut body, cfg.grounding);
     body
 }
 

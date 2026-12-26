@@ -503,7 +503,7 @@ pub fn run_loop(src: Source, style: Option<Style>, loop_bars: Option<usize>, say
                 let _ = d.send("/live/song/stop_all_clips", &[]);
                 let _ = d.send("/live/song/stop_playing", &[]);
             }
-            let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
+            let device = crate::audio::live_out();
             say(format!("listening to what's playing for {secs:.0} s: play the song now, from where you want it to start"));
             record(&device, *secs)?
         }

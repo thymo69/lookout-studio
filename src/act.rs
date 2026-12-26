@@ -194,7 +194,7 @@ pub fn point_on(cfg: &Config, img: &image::RgbaImage, what: &str) -> Result<(i32
     let mut cfg = cfg.clone();
     if let Some(e) = &cfg.eyes {
         cfg.endpoint = e.clone();
-        (cfg.key, cfg.claude, cfg.blind) = (None, None, false);
+        (cfg.key, cfg.claude, cfg.blind, cfg.thinks) = (None, None, false, false);
     }
     cfg.voice = crate::config::Voice::Plain;
     cfg.frames = 1;
@@ -811,9 +811,7 @@ fn stream_lines(cfg: &Config, messages: Value, mut on_line: impl FnMut(&str) -> 
         "stream": true,
         "messages": messages,
     });
-    if cfg.think_off {
-        body["chat_template_kwargs"] = json!({"enable_thinking": false});
-    }
+    cfg.thinking(&mut body, true);
     let resp = crate::brain::post(cfg, 180).send_json(&body)?;
     let reader = std::io::BufReader::new(resp.into_body().into_reader());
     let mut buf = String::new();

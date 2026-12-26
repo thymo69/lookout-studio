@@ -9,6 +9,27 @@ use std::time::Duration;
 
 const PROTOCOL: &str = "2025-06-18";
 
+/// The track a model means: a number, or a name ("1" is a number unless a track is called that).
+fn track(d: &crate::osc::Daw, v: &Value) -> anyhow::Result<usize> {
+    let (name, index) = track_said(v).ok_or_else(|| anyhow::anyhow!("track: an index or a name"))?;
+    let Some(name) = name else { return Ok(index.unwrap_or(0)) };
+    match (crate::producer::find_track(d, &name)?, index) {
+        (Some(i), _) | (None, Some(i)) => Ok(i),
+        _ => Ok(crate::producer::ensure_track(d, &name)?.0),
+    }
+}
+
+/// (name, number) as said. Some models wrap it: {"type": "string", "value": "Bass"}.
+fn track_said(v: &Value) -> Option<(Option<String>, Option<usize>)> {
+    let v = v.get("value").unwrap_or(v);
+    match v {
+        Value::Number(n) => Some((None, Some(n.as_u64()? as usize))),
+        // "808" is a name to make, not track 808
+        Value::String(s) if !s.trim().is_empty() => Some((Some(s.trim().to_string()), s.trim().parse().ok().filter(|i| *i < 100))),
+        _ => None,
+    }
+}
+
 fn tools() -> Value {
     let t = |name: &str, desc: &str, props: Value, req: Value| json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": req}});
     json!([
@@ -47,13 +68,13 @@ fn tools() -> Value {
         t("daw_recreate", "Listen to a track and recreate it in Ableton Live: NoiseNerd finds tempo (with swing), key, kick/snare/hat hits, the bass line and the melody with chords; Lookout writes song-long drums, bass, chords and lead clips (a new scene, and the arrangement from bar 1) with sounds for a style. file = an audio file (wav, mp3, flac, ogg), or record_seconds (10-600) of what device plays (default \"default\" = the Windows default output; loopback:NAME for another output). style (optional; guessed from tempo and key). dry_run=true only reports what was heard.", json!({"file": {"type": "string"}, "record_seconds": {"type": "number"}, "device": {"type": "string"}, "style": {"type": "string"}, "play": {"type": "boolean"}, "dry_run": {"type": "boolean"}}), json!([])),
         t("daw_listen", "The producer that listens: take the chord loop and tempo Lookout heard you play (overlay running, listening on, a few bars played) and build drums, bass, chords (and lead) around it in Live, in the key those chords suggest. style, bars, lead, slot, play; waits for a full loop unless force=true; dry_run=true only says what was heard.", json!({"force": {"type": "boolean"}, "style": {"type": "string"}, "bars": {"type": "integer"}, "lead": {"type": "boolean"}, "slot": {"type": "integer"}, "play": {"type": "boolean"}, "dry_run": {"type": "boolean"}}), json!([])),
         t("daw_jam_track", "Make a 'Lookout jam' track in Live that plays the jam's bass: input from the Lookout loopback MIDI port (default 'Lookout Jam In'), channel 3, monitoring In, a bass sound (default Electric Bass Soft). Run the overlay with --midi-out \"Lookout Jam\" and turn the jam on.", json!({"port": {"type": "string"}, "sound": {"type": "string"}}), json!([])),
-        t("daw_sound", "Load a sound from Live's browser onto a track (after what is already there). track: index or name; name: e.g. 'E-Piano Rusty', '909 Core Kit', 'Drift'; category: sounds (presets, default), drums (kits), instruments, audio_effects, midi_effects. With list=true returns names in the category instead (filter by `name` substring).", json!({"track": {}, "name": {"type": "string"}, "category": {"type": "string", "enum": ["sounds", "drums", "instruments", "audio_effects", "midi_effects"]}, "list": {"type": "boolean"}}), json!([])),
-        t("daw_clip", "Write your own MIDI clip into Live: track (index or name; a new MIDI track is made for an unknown name), slot, beats (clip length), name, notes as [[pitch, start_beat, dur_beats, velocity], ...]. Replaces the clip in that slot.", json!({"track": {}, "slot": {"type": "integer"}, "beats": {"type": "number"}, "name": {"type": "string"}, "notes": {"type": "array"}}), json!(["track", "notes"])),
+        t("daw_sound", "Load a sound from Live's browser onto a track (after what is already there). track: index or name; name: e.g. 'E-Piano Rusty', '909 Core Kit', 'Drift'; category: sounds (presets, default), drums (kits), instruments, audio_effects, midi_effects. With list=true returns names in the category instead (filter by `name` substring).", json!({"track": {"type": "string", "description": "track name or number"}, "name": {"type": "string"}, "category": {"type": "string", "enum": ["sounds", "drums", "instruments", "audio_effects", "midi_effects"]}, "list": {"type": "boolean"}}), json!([])),
+        t("daw_clip", "Write your own MIDI clip into Live: track (index or name; a new MIDI track is made for an unknown name), slot, beats (clip length), name, notes as [[pitch, start_beat, dur_beats, velocity], ...]. Replaces the clip in that slot.", json!({"track": {"type": "string", "description": "track name or number"}, "slot": {"type": "integer"}, "beats": {"type": "number"}, "name": {"type": "string"}, "notes": {"type": "array"}}), json!(["track", "notes"])),
         t("daw_call", "Send any AbletonOSC message (address starts with /live/) and return the reply, e.g. /live/song/set/tempo [120], /live/song/start_playing, /live/clip/fire [track, slot]. Anything that deletes needs confirm=true.", json!({"address": {"type": "string"}, "args": {"type": "array"}, "reply": {"type": "boolean"}, "confirm": {"type": "boolean"}}), json!(["address"])),
         t("lookout_panel", "Open (or close) Lookout's input panel at the top of the screen.", json!({"open": {"type": "boolean"}}), json!([])),
         t("studio_view", "What the studio's live lane hears right now: note, Hz, cents, key, input device, MIDI port.", json!({}), json!([])),
         t("studio_test", "Run a studio self-test: 'latency' (synthetic notes through the detector) or 'loop' (plays into VB-Audio Cable and listens on its output), 'chords', or 'jam' (a 30 s groove in real time through the ears, chord model and bass player; scores timing and notes).", json!({"kind": {"type": "string", "enum": ["latency", "loop", "chords", "jam"]}}), json!(["kind"])),
-        t("studio_devices", "List audio inputs and MIDI outputs.", json!({}), json!([])),
+        t("studio_devices", "List audio outputs and inputs (what each one is, and which Windows uses) and MIDI outputs. To find out why Live is silent, use studio_say \"no sound\".", json!({}), json!([])),
         t("samples", "The user's own sample library (Music/Lookout Samples): what is in it by kind, with its tempo and key. Empty query: a summary. \"scan\": listen to new files (seconds to a minute). Other words search it. Songs use these on their own; to ask for them say \"use my samples\", \"use my breaks\" or \"another kit\" to studio_say.", json!({"query": {"type": "string"}}), json!([])),
         t("memory_recall", "Lookout's persistent memory (kept across sessions in ~/.lookout-studio/memory.jsonl): the memories that best fit `query`, ranked by relevance (BM25), recency and importance. Empty query: what it has learned (lessons it applies to new sketches, recent notes). Call this at the start of a session to pick up where the user left off.", json!({"query": {"type": "string"}, "k": {"type": "integer", "description": "how many (default 8)"}}), json!([])),
         t("memory_remember", "Remember something for future sessions: a preference, a decision, what worked or didn't (\"likes the snare a little late in hiphop\", \"the user's interface is a Scarlett 2i2\"). Keep it to one fact, in plain words. Never store passwords, keys or personal identifiers.", json!({"text": {"type": "string"}, "importance": {"type": "integer", "description": "1 (trivia) to 10 (core), default 6"}}), json!(["text"])),
@@ -346,7 +367,7 @@ fn call_tool(name: &str, a: &Value) -> Value {
         }
         "daw_check" => {
             let Some(mut sess) = crate::producer::Session::load() else { return fail("no sketch yet: make one with daw_sketch or daw_listen first") };
-            let device = a["device"].as_str().map(String::from).or_else(|| std::env::var("LOOKOUT_DAW_OUT").ok()).unwrap_or_else(|| "default".into());
+            let device = a["device"].as_str().map(String::from).unwrap_or_else(crate::audio::live_out);
             match crate::mixcheck::check(&mut sess, &device, a["seconds"].as_f64().unwrap_or(0.0) as f32, a["fix"].as_bool().unwrap_or(true), a["passes"].as_u64().unwrap_or(2) as usize, a["parts"].as_bool().unwrap_or(true)) {
                 Ok(r) => text(r),
                 Err(e) => fail(e.to_string()),
@@ -365,7 +386,7 @@ fn call_tool(name: &str, a: &Value) -> Value {
                 };
             }
             if rq.contains("check") && rq.contains("mix") || rq.contains("fix the mix") {
-                let device = std::env::var("LOOKOUT_DAW_OUT").unwrap_or_else(|_| "default".into());
+                let device = crate::audio::live_out();
                 return match crate::mixcheck::check(&mut sess, &device, 0.0, true, 2, true) {
                     Ok(r) => text(r),
                     Err(e) => fail(e.to_string()),
@@ -431,11 +452,7 @@ fn call_tool(name: &str, a: &Value) -> Value {
                 if name.is_empty() {
                     anyhow::bail!("name: which sound to load (or list=true to see them)");
                 }
-                let track = match &a["track"] {
-                    Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
-                    Value::String(s) => crate::producer::ensure_track(&d, s)?.0,
-                    _ => anyhow::bail!("track: an index or a name"),
-                };
+                let track = track(&d, &a["track"])?;
                 let v = d.query_for("/live/browser/load", &[Arg::Int(track as i32), Arg::Str(cat.into()), Arg::Str(name.into())], std::time::Duration::from_secs(8))?;
                 let got = v.iter().filter_map(|x| if let Arg::Str(s) = x { Some(s.clone()) } else { None }).collect::<Vec<_>>().join(" ");
                 Ok(format!("loaded {got} onto track {track}"))
@@ -448,11 +465,7 @@ fn call_tool(name: &str, a: &Value) -> Value {
         "daw_clip" => {
             let run = || -> anyhow::Result<String> {
                 let d = crate::osc::Daw::connect()?;
-                let track = match &a["track"] {
-                    Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
-                    Value::String(s) => crate::producer::ensure_track(&d, s)?.0,
-                    _ => anyhow::bail!("track: an index or a name"),
-                };
+                let track = track(&d, &a["track"])?;
                 let notes: Vec<crate::producer::Note> = a["notes"].as_array().map(|v| v.iter().filter_map(|n| {
                     let n = n.as_array()?;
                     Some(crate::producer::Note { pitch: n.first()?.as_u64()? as u8, start: n.get(1)?.as_f64()? as f32, dur: n.get(2)?.as_f64()? as f32, vel: n.get(3).and_then(|v| v.as_u64()).unwrap_or(100) as u8 })
@@ -579,4 +592,20 @@ pub fn serve() -> anyhow::Result<()> {
         out.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_by_name_number_or_wrapped() {
+        let name = |s: &str, i| Some((Some(s.to_string()), i));
+        assert_eq!(track_said(&json!(2)), Some((None, Some(2))));
+        assert_eq!(track_said(&json!("Bass")), name("Bass", None));
+        assert_eq!(track_said(&json!("2")), name("2", Some(2)));
+        assert_eq!(track_said(&json!("808")), name("808", None), "a kit, not track 808");
+        assert_eq!(track_said(&json!({"type": "string", "value": "Drums"})), name("Drums", None));
+        assert_eq!(track_said(&json!(null)), None);
+    }
 }

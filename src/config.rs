@@ -10,6 +10,8 @@ pub struct Config {
     pub claude: Option<String>,
     /// the model reads words only: send no pictures
     pub blind: bool,
+    /// the model always thinks before it answers, so replies need room for that
+    pub thinks: bool,
     pub interval_ms: u64,
     pub frames: usize,
     pub max_width: u32,
@@ -53,6 +55,19 @@ pub struct Config {
     pub bench: Option<String>,
     pub ground: Option<String>,
     pub bench_out: Option<String>,
+}
+
+impl Config {
+    /// How long the model may think. One that can't stop thinking gets a short think (shorter for a
+    /// `quick` step) and room for it, so the answer isn't cut off.
+    pub fn thinking(&self, body: &mut serde_json::Value, quick: bool) {
+        if self.thinks {
+            body["max_tokens"] = (body["max_tokens"].as_u64().unwrap_or(0) + 2000).into();
+            body["chat_template_kwargs"] = serde_json::json!({"reasoning_effort": if quick { "low" } else { "medium" }});
+        } else if self.think_off {
+            body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": false});
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,6 +122,7 @@ impl Default for Config {
             key: None,
             claude: None,
             blind: false,
+            thinks: false,
             model: "local".into(),
             interval_ms: 1000,
             frames: 1,

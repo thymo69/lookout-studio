@@ -221,14 +221,7 @@ pub fn view() -> &'static Mutex<LiveView> {
 }
 
 pub fn list_devices() -> String {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    let host = cpal::default_host();
-    let mut out = String::from("Audio inputs:\n");
-    if let Ok(devs) = host.input_devices() {
-        for d in devs {
-            out.push_str(&format!("  {}\n", d.description().map(|x| x.name().to_string()).unwrap_or_default()));
-        }
-    }
+    let mut out = format!("{}\n", crate::audio::list());
     out.push_str("MIDI outputs:\n");
     if let Ok(m) = midir::MidiOutput::new("lookout-studio") {
         for p in m.ports() {
@@ -255,27 +248,35 @@ pub fn detect(tail: &[f32], sr: f32) -> Option<(f32, f32)> {
 }
 pub const HOP: usize = 128;
 
-/// Start listening. `input`: part of a device name (None = default). `midi`: part of a MIDI out
-/// port name (None = no MIDI).
-pub fn start(input: Option<String>, midi: Option<String>, gate: f32) -> anyhow::Result<cpal::Stream> {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let host = cpal::default_host();
+/// The device to listen to: its name, and whether it is an output (what the PC plays).
+fn wanted(input: Option<&str>) -> anyhow::Result<(cpal::Device, bool)> {
+    use cpal::traits::{DeviceTrait, HostTrait};
     // "loopback:NAME" (or "loopback:default") listens to what an output device plays, e.g. a DAW
-    let loopback = input.as_deref().and_then(|w| w.strip_prefix("loopback:")).map(|w| w.to_string());
-    let dev = match &input {
-        _ if loopback.is_some() => crate::alerts::find_output(loopback.as_deref().unwrap_or(""))?,
+    if let Some(w) = input.and_then(|w| w.strip_prefix("loopback:")) {
+        return Ok((crate::alerts::find_output(w)?, true));
+    }
+    let host = cpal::default_host();
+    let dev = match input {
         Some(want) => host
             .input_devices()?
             .find(|d| d.description().map(|x| x.name().to_lowercase().contains(&want.to_lowercase())).unwrap_or(false))
             .ok_or_else(|| anyhow::anyhow!("no audio input matching {want}"))?,
-        None => host.default_input_device().ok_or_else(|| anyhow::anyhow!("no default audio input"))?,
+        None => {
+            let main = host.default_input_device();
+            let cable = main.as_ref().and_then(|d| d.description().ok()).is_none_or(|x| crate::audio::kind(x.name()) == crate::audio::Kind::Virtual);
+            // a virtual cable hears nobody: rather a real microphone
+            let real = cable.then(crate::audio::inputs).and_then(|v| crate::audio::best(&v).map(|d| d.name.clone()));
+            real.and_then(|n| host.input_devices().ok()?.find(|d| d.description().is_ok_and(|x| x.name() == n))).or(main).ok_or_else(|| anyhow::anyhow!("no audio input"))?
+        }
     };
-    let cfg = if loopback.is_some() { dev.default_output_config()? } else { dev.default_input_config()? };
-    let fmt = cfg.sample_format();
-    let sr = cfg.sample_rate() as f32;
-    let ch = cfg.channels() as usize;
-    let dev_name = dev.description().map(|x| x.name().to_string()).unwrap_or_default();
+    Ok((dev, false))
+}
 
+/// Start listening, and keep listening: when the device goes away or Windows switches to another
+/// one, it opens again on what is there. `input`: part of a device name (None = the best one).
+/// `midi`: part of a MIDI out port name (None = no MIDI). An error is about the first try only.
+pub fn start(input: Option<String>, midi: Option<String>, gate: f32) -> anyhow::Result<()> {
+    use cpal::traits::DeviceTrait;
     let mut midi_conn = None;
     let mut midi_name = String::from("off");
     if let Some(want) = &midi {
@@ -294,17 +295,57 @@ pub fn start(input: Option<String>, midi: Option<String>, gate: f32) -> anyhow::
             midi_name = format!("no port matching {want}");
         }
     }
-    {
-        let mut v = view().lock().unwrap();
-        v.input = dev_name;
-        v.midi_out = midi_name;
-        // half a window (where YIN "hears" on average) + one hop + the device buffer (~10 ms)
-        v.latency_ms = (WINDOW as f32 / 2.0 + HOP as f32) / sr * 1000.0 + 10.0;
-    }
-
+    view().lock().unwrap().midi_out = midi_name;
     *MIDI.lock().unwrap() = midi_conn;
     crate::chords::start(std::time::Duration::from_millis(150));
     crate::jam::start();
+    let first = open(input.as_deref(), gate);
+    let (mut stream, failed) = match first {
+        Ok(s) => (Some(s), Ok(())),
+        Err(e) => (None, Err(e)),
+    };
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let now = wanted(input.as_deref()).ok().and_then(|(d, _)| d.description().ok()).map(|x| x.name().to_string());
+            let lost = LOST.swap(false, std::sync::atomic::Ordering::Relaxed);
+            let same = stream.is_some() && now.as_deref() == Some(view().lock().unwrap().input.as_str());
+            if same && !lost {
+                continue;
+            }
+            stream = None;
+            if now.is_none() {
+                view().lock().unwrap().input = String::new();
+                continue;
+            }
+            match open(input.as_deref(), gate) {
+                Ok(s) => {
+                    eprintln!("listening to {}", view().lock().unwrap().input);
+                    stream = Some(s);
+                }
+                Err(e) => eprintln!("audio: {e}"),
+            }
+        }
+    });
+    failed
+}
+
+/// The device went away under the stream.
+static LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn open(input: Option<&str>, gate: f32) -> anyhow::Result<cpal::Stream> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+    let (dev, loopback) = wanted(input)?;
+    let cfg = if loopback { dev.default_output_config()? } else { dev.default_input_config()? };
+    let fmt = cfg.sample_format();
+    let sr = cfg.sample_rate() as f32;
+    let ch = cfg.channels() as usize;
+    {
+        let mut v = view().lock().unwrap();
+        v.input = dev.description().map(|x| x.name().to_string()).unwrap_or_default();
+        // half a window (where YIN "hears" on average) + one hop + the device buffer (~10 ms)
+        v.latency_ms = (WINDOW as f32 / 2.0 + HOP as f32) / sr * 1000.0 + 10.0;
+    }
     // the audio callback only copies samples; pitch work runs on its own thread so the device
     // never waits on us (heavy work in the callback causes buffer overruns)
     let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
@@ -371,7 +412,12 @@ pub fn start(input: Option<String>, midi: Option<String>, gate: f32) -> anyhow::
     let handle = move |data: &[f32]| {
         let _ = tx.send(data.to_vec());
     };
-    let err = |e| eprintln!("audio error: {e}");
+    let err = |e: cpal::Error| {
+        eprintln!("audio error: {e}");
+        if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
+            LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
     let stream = match fmt {
         cpal::SampleFormat::F32 => {
             let h = handle;
@@ -438,6 +484,27 @@ pub fn latency_test(sr: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LOOKOUT_INPUT="part of an input's name" cargo test it_opens_again -- --ignored
+    #[test]
+    #[ignore]
+    fn it_opens_again_when_the_device_drops_out() {
+        let fresh = || view().lock().unwrap().level_at.is_some_and(|t| t.elapsed().as_millis() < 500);
+        let wait = |s: f32| std::thread::sleep(std::time::Duration::from_secs_f32(s));
+        start(std::env::var("LOOKOUT_INPUT").ok(), None, 0.01).unwrap();
+        wait(1.0);
+        assert!(fresh(), "never heard anything");
+        let was = view().lock().unwrap().input.clone();
+        // as if Windows had moved to another device, then as if this one had gone
+        view().lock().unwrap().input = "something else".into();
+        wait(3.5);
+        assert!(fresh() && view().lock().unwrap().input == was);
+        LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+        wait(3.5);
+        assert!(fresh() && !LOST.load(std::sync::atomic::Ordering::Relaxed));
+        // a name that isn't there is an error at first, not a crash
+        assert!(start(Some("no such device".into()), None, 0.01).is_err());
+    }
     fn sine(hz: f32, sr: f32, n: usize) -> Vec<f32> {
         (0..n).map(|i| (std::f32::consts::TAU * hz * i as f32 / sr).sin() * 0.5).collect()
     }

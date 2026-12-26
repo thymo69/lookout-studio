@@ -226,6 +226,9 @@ pub struct Roll {
     /// how many times the break was chopped again
     #[serde(default)]
     pub rechop: u8,
+    /// the kind of section this is for (`section`); empty = the verse, or a beat on its own
+    #[serde(default)]
+    pub scene: String,
 }
 
 /// The chords of a clip, bar by bar, or None when the words, the player or an older session
@@ -657,7 +660,7 @@ pub fn dance(s: Style) -> bool {
 
 /// A song form: which one, how long each kind of section runs, and which parts open and close
 /// it. Between about 1:40 and 4:40 at this tempo.
-fn form(r: &mut Rand, spec: &Spec, own: &[&'static str]) -> (String, Vec<Section>) {
+fn form(r: &mut Rand, spec: &Spec, own: &[&'static str], heavy: Option<&crate::heavy::Band>) -> (String, Vec<Section>) {
     const SONGS: &[(&str, &str)] = &[
         ("verse-chorus", "intro verse chorus verse chorus bridge chorus outro"),
         ("pre-chorus", "intro verse prechorus chorus verse prechorus chorus outro"),
@@ -680,11 +683,17 @@ fn form(r: &mut Rand, spec: &Spec, own: &[&'static str]) -> (String, Vec<Section
     let mut best = (String::new(), Vec::new());
     for _ in 0..40 {
         // a genre's own shapes most of the time
-        let (name, kinds) = if !own.is_empty() && r.chance(75) { ("the genre's own", r.pick(own)) } else { r.pick(if dance(spec.style) { DANCE } else { SONGS }) };
+        let (name, kinds) = if !own.is_empty() && (heavy.is_some() || r.chance(75)) { ("the genre's own", r.pick(own)) } else { r.pick(if dance(spec.style) { DANCE } else { SONGS }) };
         let mut len: BTreeMap<&str, usize> = BTreeMap::new();
         let mut out: Vec<Section> = Vec::new();
+        // heavy songs run from seconds to minutes: a section is what's left after sharing that out
+        let share = heavy.map(|h| (h.secs.0 + (h.secs.1 - h.secs.0) * r.unit()) * spec.bpm / 240.0 / kinds.split(' ').count() as f32);
         for kind in kinds.split(' ') {
             let bars = *len.entry(kind).or_insert_with(|| match kind {
+                _ if share.is_some() => {
+                    let want = share.unwrap() * match kind { "verse" | "chorus" => 1.35, "intro" | "outro" | "prechorus" => 0.6, _ => 0.9 };
+                    [4usize, 8, 16, 24, 32].into_iter().min_by(|a, b| (*a as f32 / want).ln().abs().total_cmp(&(*b as f32 / want).ln().abs())).unwrap()
+                }
                 "verse" | "chorus" | "drop" => r.pick(&[8, 8, 12, 16, 16]),
                 "intro" | "breakdown" => r.pick(&[4, 8, 8, 16]),
                 "bridge" | "solo" => r.pick(&[8, 8, 12]),
@@ -692,12 +701,15 @@ fn form(r: &mut Rand, spec: &Spec, own: &[&'static str]) -> (String, Vec<Section
             });
             // who opens, who's left in the breakdown, who closes
             let only: &[&str] = match kind {
+                // a band: the guitar or the drums start it, and everyone plays the breakdown
+                "intro" if heavy.is_some() => r.pick(&[&[][..], &["chords"], &["drums", "bass"], &["chords", "drums"]]),
+                _ if heavy.is_some() => &[],
                 "intro" => r.pick(&[&[][..], &["chords"], &["drums", "break", "bass"], &["chords", "lead"], &["chords", "bass"], &["drums", "break"]]),
                 "breakdown" => r.pick(&[&[][..], &["chords"], &["chords", "bass"], &["lead", "bass"]]),
                 "outro" => r.pick(&[&[][..], &["chords"], &["drums", "break", "bass"], &["chords", "lead"]]),
                 _ => &[],
             };
-            out.push(Section { kind: kind.into(), bars, lift: 0, fade: kind == "outro" && r.chance(40), only: only.iter().map(|x| x.to_string()).collect(), ..Default::default() });
+            out.push(Section { kind: kind.into(), bars, lift: 0, fade: kind == "outro" && heavy.is_none() && r.chance(40), only: only.iter().map(|x| x.to_string()).collect(), ..Default::default() });
         }
         if !dance(spec.style) && r.chance(18) {
             if let Some(i) = out.iter().rposition(|s| s.kind == "chorus").filter(|i| *i > 2) {
@@ -707,7 +719,8 @@ fn form(r: &mut Rand, spec: &Spec, own: &[&'static str]) -> (String, Vec<Section
         }
         let secs = out.iter().map(|s| s.bars).sum::<usize>() as f32 * 240.0 / spec.bpm;
         best = (name.to_string(), out);
-        if (100.0..=280.0).contains(&secs) {
+        let (lo, hi) = heavy.map(|h| h.secs).unwrap_or((100.0, 280.0));
+        if (lo..=hi).contains(&secs) {
             break;
         }
     }
@@ -763,7 +776,7 @@ pub fn roll_frame(spec: &mut Spec, given: Given, song: bool, genre: Option<&str>
         spec.bpm = (spec.bpm * (1.0 + (r.unit() * 2.0 - 1.0) * wide)).round();
     }
     if !given.key {
-        spec.root = r.below(12) as u8;
+        spec.root = if genre.and_then(crate::heavy::band).is_some() { r.pick(&crate::heavy::KEYS) } else { r.below(12) as u8 };
     }
     if !given.mode && !spec.style.is_dark() {
         spec.minor = r.chance(55);
@@ -772,7 +785,7 @@ pub fn roll_frame(spec: &mut Spec, given: Given, song: bool, genre: Option<&str>
     spec.dark = (spec.dark + r.pick(&[-1, 0, 0, 1])).clamp(-2, 2);
     spec.lead |= r.chance(60);
     if song {
-        let (name, f) = form(r, spec, own.map(|c| c.forms).unwrap_or(&[]));
+        let (name, f) = form(r, spec, own.map(|c| c.forms).unwrap_or(&[]), genre.and_then(crate::heavy::band));
         spec.form = f;
         return name;
     }
@@ -818,7 +831,8 @@ fn mood_mode(t: &str, minor: bool) -> Option<Mode> {
 pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>, asked: &BTreeMap<String, String>, used: &[String], r: &mut Rand) {
     let t = text.to_lowercase();
     let c = genre.and_then(craft);
-    let wabi = t.contains("wabi") || r.chance(if dance(spec.style) { 5 } else { 12 });
+    let heavy = genre.and_then(crate::heavy::band).is_some();
+    let wabi = t.contains("wabi") || !heavy && r.chance(if dance(spec.style) { 5 } else { 12 });
     if wabi {
         spec.energy = (spec.energy - 1).max(-2);
     }
@@ -839,6 +853,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
     let prog = if given { String::new() } else if !still && r.chance(if c.is_some() { 45 } else { 60 }) { harmony::compose(mode, r) } else { r.pick(&pool).to_string() };
     let short = spec.bars < 8;
     let pace = if prog.split(' ').count() > 4 { if short { 2 } else { r.pick(&[0, 2]) } } else if short { r.pick(&[0, 0, 2, 3]) } else { r.pick(&[0, 0, 0, 1, 2, 3]) };
+    let pace = if heavy { r.pick(&[0, 0, 1]) } else { pace };
     let grooves = grooves(spec.style).len();
     let beats = c.map(|c| c.beats.len()).unwrap_or(0);
     let swing = match spec.style {
@@ -871,7 +886,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         treat: 0,
         cadence: 0,
         sounds,
-        fx: if wabi { WORN } else { r.below(7) as u8 },
+        fx: if wabi { WORN } else if heavy { 0 } else { r.below(7) as u8 },
         form,
         genre: genre.unwrap_or("").into(),
         wabi,
@@ -888,6 +903,7 @@ pub fn roll_music(spec: &mut Spec, text: &str, form: String, genre: Option<&str>
         reverse: false,
         repitch: 0,
         rechop: 0,
+        scene: String::new(),
     });
     // chords written out in the words are played as written
     harmony::give(spec, text, true);
@@ -932,12 +948,18 @@ fn band(spec: &Spec, genre: Option<&str>, comp_n: u8, bass: u8, wabi: bool, aske
     };
     let mut sounds: BTreeMap<String, String> = BTreeMap::new();
     let mut band: Vec<(&str, String)> = Vec::new();
-    for part in ["drums", "bass", "chords", "lead"] {
+    for part in ["drums", "kick", "bass", "chords", "lead"] {
+        // only a heavy band has a kick of its own
+        if part == "kick" && genre.and_then(|g| crate::heavy::gear(g, part)).is_none() {
+            continue;
+        }
         let (cat, own) = crate::producer::sounds(spec.style, part);
         let sign = signature.iter().find(|x| x.0 == part).map(|x| x.1).filter(|s| !crate::palette::plays_chords(&bare(s)));
         let known: Vec<&str> = own.iter().chain(more_sounds(spec.style, part)).copied().chain(sign.and_then(|s| s.split_once(':')).map(|x| x.1)).collect();
         let sound = match (asked.get(part), sign) {
             (Some(s), _) => s.clone(),
+            // a heavy band is guitars, whatever else would fit
+            (None, _) if genre.and_then(|g| crate::heavy::gear(g, part)).is_some() => r.pick(crate::heavy::gear(genre.unwrap(), part).unwrap()).to_string(),
             (None, Some(s)) if r.chance(50) && (part != "bass" || crate::palette::plays_line(&bare(s), bass) >= 0.0) => s.to_string(),
             _ => format!("{cat}:{}", crate::palette::choose(part, &ask, &known, &band, r).unwrap_or(own[0])),
         };
@@ -1025,6 +1047,7 @@ pub fn fx(n: u8, part: &str) -> Option<&'static [&'static str]> {
 /// what it does with the motif.
 pub fn section(roll: &Roll, seed: u64, kind: &str) -> Roll {
     let mut s = roll.clone();
+    s.scene = kind.to_string();
     // (the verse's chords are in the dice: new ones there are new ones everywhere)
     let mut r = Rand(seed ^ kind.bytes().chain(roll.prog.bytes()).fold(3u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64)));
     if !matches!(kind, "verse" | "intro" | "outro" | "solo") && !s.prog.is_empty() && !harmony::given(roll) {
@@ -1050,6 +1073,10 @@ pub fn section(roll: &Roll, seed: u64, kind: &str) -> Roll {
         "verse" => (2, 0),
         _ => (0, 0),
     };
+    // a riff doesn't resolve: it stops
+    if crate::heavy::band(&roll.genre).is_some() {
+        s.cadence = 0;
+    }
     // chords given in words are played as given; only the very end may come home
     if harmony::given(roll) && kind != "outro" {
         s.cadence = 0;
@@ -1157,7 +1184,12 @@ pub fn describe(spec: &Spec) -> String {
     if !spec.form.is_empty() {
         v.push(format!("{}{}", if r.form.is_empty() { String::new() } else { format!("{}: ", r.form) }, spec.form.iter().map(|s| format!("{} {}", s.kind, s.bars)).collect::<Vec<_>>().join(" · ")));
     }
-    v.push(crate::bass::name(r.bass).into());
+    let heavy = crate::heavy::says(spec);
+    let riffs = heavy.is_some();
+    v.extend(heavy);
+    if !riffs || r.bass != 3 {
+        v.push(crate::bass::name(r.bass).into());
+    }
     v.extend(crate::flip::says(spec));
     v.extend(crate::dig::says(spec));
     v.extend(crate::dig::whys(spec));
@@ -1165,10 +1197,12 @@ pub fn describe(spec: &Spec) -> String {
     if r.slash {
         v.push("inversions in the bass".into());
     }
-    v.push(if r.voicing == 1 { "open voicings" } else { "close voicings" }.into());
-    v.push(format!("groove {}", r.groove + 1));
+    if !riffs {
+        v.push(if r.voicing == 1 { "open voicings" } else { "close voicings" }.into());
+        v.push(format!("groove {}", r.groove + 1));
+    }
     let on = |p: &str| r.sounds.get(p).map(|s| s.split_once(':').map(|x| x.1).unwrap_or(s).to_string());
-    v.push(["bass", "chords", "lead"].iter().filter(|p| **p != "lead" || spec.lead).filter_map(|p| on(p).map(|s| format!("{s} on the {p}"))).chain(on("drums")).collect::<Vec<_>>().join(", "));
+    v.push(["bass", "chords", "lead"].iter().filter(|p| **p != "lead" || spec.lead).filter_map(|p| on(p).map(|s| format!("{s} on the {p}"))).chain(on("drums")).chain(on("kick")).collect::<Vec<_>>().join(", "));
     v.extend(crate::engineer::touches(spec).iter().map(|t| t.says.to_string()));
     if r.wabi {
         v.push("wabi-sabi: loose, sparse, worn tape, left a little unfinished".into());

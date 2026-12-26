@@ -378,6 +378,9 @@ pub fn roll(spec: &mut Spec, text: &str, asked: &BTreeMap<String, String>, used:
 fn leaning(spec: &Spec, part: &str) -> (f32, &'static str) {
     use crate::bass::{ACID, EUCLID, FIRST, REESE, SEQUENCE, SLIDE, WARP, WOBBLE};
     let Some(roll) = spec.roll.as_ref() else { return (0.0, "") };
+    if crate::heavy::of(spec).is_some() {
+        return (0.0, "it's a band playing");
+    }
     let w = wants(spec.style, &roll.genre);
     // music that was made with samplers
     let sampler = w.iter().take(2).any(|w| ["rave", "jungle", "house", "garage", "vinyl", "trap", "chip"].contains(w));

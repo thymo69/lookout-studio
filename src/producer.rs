@@ -525,6 +525,7 @@ pub fn sketch(spec: &Spec) -> Sketch {
     let mut names = Vec::new();
     let mut prev: Vec<u8> = Vec::new();
     let mut roots: Vec<u8> = Vec::new();
+    let mut unders: Vec<crate::heavy::Under> = Vec::new();
     // named the way the key spells it
     let called = |p: &[u8]| format!("{}{}", crate::harmony::spelled(p[0], spec), crate::harmony::suffix(p));
     for bar in 0..spec.bars {
@@ -577,6 +578,8 @@ pub fn sketch(spec: &Spec) -> Sketch {
         // the fifth, or over an inversion the chord's root above it
         let fifth = root_bass + if under == pcs[0] { 7 } else { (pcs[0] + 12 - under) % 12 };
         roots.push(root_bass);
+        let third = |p: &[u8]| if p.iter().any(|x| (x + 24 - p[0] % 12) % 12 == 4) || p.len() < 3 && !spec.minor { 4 } else { 3 };
+        unders.push(crate::heavy::Under { root: pcs[0], third: third(&pcs), second: second.as_ref().map(|s| (s[0], third(s))) });
 
         // chords
         let hits: &[(f32, f32)] = match spec.style {
@@ -995,6 +998,18 @@ pub fn sketch(spec: &Spec) -> Sketch {
             }
         }
     }
+    // a heavy band plays a riff instead (and a bass line asked for by name over it)
+    let mut boom = Vec::new();
+    for p in crate::heavy::play(spec, &unders).into_iter().flatten() {
+        match p.name {
+            "drums" => drums = p.notes,
+            "kick" => boom = p.notes,
+            "bass" if roll.is_some_and(|r| r.bass == 3) => bass = p.notes,
+            "chords" => chords_part = p.notes,
+            "lead" => lead = p.notes,
+            _ => {}
+        }
+    }
     for part in [&mut drums, &mut bass, &mut chords_part, &mut lead] {
         // two hits of one drum (or one note) at the same moment: Live keeps one, so do we (the louder)
         part.sort_by(|a, b| a.pitch.cmp(&b.pitch).then(a.start.total_cmp(&b.start)).then(b.vel.cmp(&a.vel)));
@@ -1046,6 +1061,9 @@ pub fn sketch(spec: &Spec) -> Sketch {
         drums.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
     }
     let mut parts = vec![Part { name: "drums", notes: drums }, Part { name: "bass", notes: bass }, Part { name: "chords", notes: chords_part }];
+    if !boom.is_empty() {
+        parts.insert(1, Part { name: "kick", notes: boom });
+    }
     if spec.breaks {
         parts.insert(1, Part { name: "break", notes: brk });
     }
@@ -1385,6 +1403,7 @@ pub fn sounds(style: Style, part: &str) -> (&'static str, &'static [&'static str
         (HipHop | Lofi, "break") => ("samples", &["Break 90s Vinyl 88 bpm", "Break Ghosts 90 bpm", "Break Funky 102 bpm"]),
         (Industrial | Ebm | DarkTechno, "break") => ("samples", &["Breakbeat 134 bpm", "Break Scatty 174 bpm"]),
         (_, "sub") => ("sounds", &["Basic Sub Sine"]),
+        (_, "kick") => ("drums", &["Kick 808 Huge", "Kick 808 Long", "Kick 808 Deep"]),
         (_, "sample") => ("samples", &["Vocal Patience Main", "Vocal Demo Make You Mine"]),
         (_, "break") => ("samples", &["Break Funky 102 bpm", "Break Games You Play 100 bpm", "Breakbeat 134 bpm"]),
         (Lofi, "drums") => ("drums", &["Boom Bap Kit", "Lo-Fi Tech Kit", "808 Core Kit"]),
@@ -1722,6 +1741,7 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
         (Ebm | Industrial | DarkTechno | House, "sample") => &["Dub Echo"],
         (_, "sample") => &["Slap Back"],
         (_, "sub") => &[],
+        (_, "kick") => &["808 Shaper"],
         _ => &[],
     }
 }
@@ -1730,7 +1750,7 @@ pub fn fx(style: Style, part: &str) -> &'static [&'static str] {
 /// anything else on the track is the user's and stays.
 pub fn is_our_fx(dev: &str) -> bool {
     // (the tremolo is in older sets)
-    crate::engineer::is_desk(dev) || dev.eq_ignore_ascii_case("Trem Ghost Pump") || Style::ALL.iter().any(|st| PARTS.iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
+    crate::engineer::is_desk(dev) || dev.eq_ignore_ascii_case("Trem Ghost Pump") || crate::heavy::FX.iter().any(|n| n.eq_ignore_ascii_case(dev)) || Style::ALL.iter().any(|st| PARTS.iter().any(|p| fx(*st, p).iter().any(|n| n.eq_ignore_ascii_case(dev))))
 }
 
 /// Make the effects after the instrument match `want`: remove the producer's old ones, add the new.
@@ -1835,6 +1855,7 @@ pub fn base_mix(style: Style, part: &str) -> [f32; 3] {
     };
     match part {
         "drums" => [0.82, 0.0, 0.05],
+        "kick" => [0.82, 0.0, 0.0],
         "break" => [if matches!(style, Style::Jungle | Style::HipHop | Style::Lofi | Style::Trap) { 0.8 } else { 0.62 }, 0.0, 0.06],
         "bass" | "sub" => [0.78, 0.0, 0.0],
         "chords" => [0.68, -0.15, wet],
@@ -2393,7 +2414,7 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
     }
     // effects after the instrument
     if instruments && !devs.is_empty() {
-        let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") || part == "sub" || part == "bass" && devs.first().is_some_and(|x| crate::dig::ours(x)) { &[] } else { s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part)).unwrap_or(fx(s.style, part)) };
+        let want: &[&str] = if sess.nofx.contains(part) || sess.nofx.contains("*") || part == "sub" || part == "bass" && devs.first().is_some_and(|x| crate::dig::ours(x)) { &[] } else { crate::heavy::fx(s, part).or_else(|| s.roll.as_ref().and_then(|r| crate::theory::fx(r.fx, part))).unwrap_or(fx(s.style, part)) };
         let same = devs.iter().filter(|x| is_our_fx(x) && !crate::engineer::is_desk(x)).map(|x| x.to_lowercase()).eq(want.iter().map(|x| x.to_lowercase()));
         if !same && fx_on(d, track, &devs, want).is_ok() {
             devs = devices(d, track);
@@ -2402,12 +2423,18 @@ pub(crate) fn dress(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usize,
         if crate::engineer::desk_on(d, sess, part, track, &devs) {
             devs = devices(d, track);
         }
-        if let Some(db) = devs.first().and_then(|x| crate::dig::level(x)) {
+        crate::heavy::dial(d, track, &devs);
+        if let Some(db) = crate::heavy::loudness(s, part).or_else(|| devs.first().and_then(|x| crate::dig::level(x))) {
             crate::engineer::stage(d, s.style, part, track, &devs, db);
         } else if let Some(p) = devs.first().and_then(|x| crate::ears::known().heard.get(x).copied()) {
             crate::engineer::stage(d, s.style, part, track, &devs, p.db + rings(s.style, part, p.hold));
         }
-        let pump = if sess.nofx.contains(part) || sess.nofx.contains("*") { PUMP_OFF } else { sess.pump };
+        let pump = if sess.nofx.contains(part) || sess.nofx.contains("*") { PUMP_OFF } else if sess.pump == 0 && part != "sub" && crate::heavy::of(s).is_some() {
+            // a double kick would have the bass gasping
+            PUMP_OFF
+        } else {
+            sess.pump
+        };
         if let Some(r) = sidechain_on(d, track, &devs, s.style, part, s.bpm, pump) {
             report.push(format!("  {}: {r}", part));
         }
@@ -2423,7 +2450,11 @@ pub(crate) fn set_mix(d: &Daw, sess: &Session, s: &Spec, part: &str, track: usiz
     // mix: the style's balance plus what was asked for
     let base = base_mix(s.style, part);
     // the sub goes where the bass goes
-    let of = if part == "sub" { "bass" } else { part };
+    let of = match part {
+        "sub" => "bass",
+        "kick" => "drums",
+        p => p,
+    };
     let adj = sess.mix.get(of).copied().unwrap_or([0.0; 3]);
     let vol = (base[0] + adj[0]).clamp(0.0, 1.0);
     let pan = (base[1] + adj[1]).clamp(-1.0, 1.0);
@@ -2452,7 +2483,7 @@ pub(crate) fn finished(sess: &Session) -> Sketch {
     // a song section: the resting parts drop out, and the last bar or two becomes a fill or a
     // build into the next section
     for p in sk.parts.iter_mut() {
-        if sess.rest.contains(&p.name) {
+        if sess.rest.contains(&p.name) || p.name == "kick" && sess.rest.contains(&"drums") {
             p.notes.clear();
         }
     }
@@ -2465,7 +2496,8 @@ pub(crate) fn finished(sess: &Session) -> Sketch {
         take_turns(&mut sk.parts, sk.spec.bars, dance, alone);
     }
     let stab = spec.roll.as_ref().and_then(|r| r.sounds.get("chords")).is_some_and(|x| x.starts_with("mine:"));
-    if !stab && sk.parts.iter().any(|p| p.name == "bass" && !p.notes.is_empty()) {
+    let heavy = crate::heavy::of(&spec).is_some();
+    if !stab && !heavy && sk.parts.iter().any(|p| p.name == "bass" && !p.notes.is_empty()) {
         if let Some(p) = sk.parts.iter_mut().find(|p| p.name == "chords") {
             p.notes = off_the_bass(&p.notes);
         }
@@ -2494,7 +2526,7 @@ pub(crate) fn finished(sess: &Session) -> Sketch {
         }
     }
     // the sub is what the drop brings: the rest of a dance song waits for it, a little softer
-    let waits = crate::theory::club(spec.style) && ["intro", "verse", "prechorus", "breakdown", "bridge", "outro"].contains(&sess.section().as_str()) && sess.push <= 0;
+    let waits = !heavy && crate::theory::club(spec.style) && ["intro", "verse", "prechorus", "breakdown", "bridge", "outro"].contains(&sess.section().as_str()) && sess.push <= 0;
     if waits {
         for n in sk.parts.iter_mut().filter(|p| p.name != "sample").flat_map(|p| p.notes.iter_mut()) {
             n.vel = (n.vel as f32 * 0.82).round().max(1.0) as u8;
@@ -2560,11 +2592,15 @@ fn off_the_bass(notes: &[Note]) -> Vec<Note> {
 const SLICES: i32 = 92;
 
 /// Every part a Lookout track can hold.
-pub const PARTS: [&str; 7] = ["drums", "break", "bass", "sub", "chords", "lead", "sample"];
+pub const PARTS: [&str; 8] = ["drums", "kick", "break", "bass", "sub", "chords", "lead", "sample"];
 
 /// Does this take's bass need a sub of its own under it? Bass music does, unless the sound is one.
 pub fn sub_under(spec: &Spec, sound: Option<&str>) -> bool {
     let Some(r) = spec.roll.as_ref().filter(|r| !r.wabi && spec.heard.is_none()) else { return false };
+    // a heavy band's always: the growl is the bass, the shaking is this
+    if crate::heavy::of(spec).is_some() {
+        return true;
+    }
     if !crate::theory::club(spec.style) && r.bass < crate::bass::FIRST && !matches!(spec.style, Style::Trap | Style::Jungle) {
         return false;
     }
@@ -2722,11 +2758,13 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let (rest, playing): (Vec<&Part>, Vec<&Part>) = wanted.into_iter().partition(|p| p.notes.is_empty() && !sess.rest.is_empty());
     // the tracks first: making one can remove an empty one, which moves the others along
     let mut fresh = Vec::new();
-    for p in &playing {
+    // (what the song can do without comes last, so it never takes the room of what it can't)
+    let extra = |p: &&&Part| p.name == crate::flip::PART || p.name == "sub" || p.name == "kick";
+    for p in playing.iter().filter(|p| !extra(p)).chain(playing.iter().filter(extra)) {
         if on(&names, p.name).is_none() {
             // the song stands without its sample; not without its bass
             match ensure_track(&d, &format!("Lookout {}", p.name)) {
-                Err(e) if p.name == crate::flip::PART || p.name == "sub" => {
+                Err(e) if p.name == crate::flip::PART || p.name == "sub" || p.name == "kick" => {
                     report.push(format!("  no {} this time: {e}", p.name));
                     continue;
                 }
@@ -2740,7 +2778,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     let mut b = Batch::default();
     let mut placed = Vec::new();
     for p in &playing {
-        if (p.name == crate::flip::PART || p.name == "sub") && on(&names, p.name).is_none() {
+        if (p.name == crate::flip::PART || p.name == "sub" || p.name == "kick") && on(&names, p.name).is_none() {
             continue;
         }
         let Some(track) = on(&names, p.name) else { anyhow::bail!("Live has no Lookout {} track", p.name) };
@@ -2878,7 +2916,7 @@ pub fn build(sess: &Session, play: bool, instruments: bool) -> anyhow::Result<St
     }
     if play {
         d.send("/live/scene/fire", &[Arg::Int(slot as i32)])?;
-        report.push(format!("  playing scene {}", slot + 1));
+        report.push(format!("  playing scene {}{}", slot + 1, crate::audio::warning(&d)));
     }
     if !automated.is_empty() {
         report.push(format!("  moving: {}", automated.join("; ")));
@@ -2901,6 +2939,9 @@ fn is_peak(kind: &str) -> bool {
 /// calmer section, one bar: a fill that tumbles down the toms. The bass and chords keep the chord
 /// the section ends on.
 pub fn transition(prev: &Spec, prev_kind: &str, next_kind: &str) -> (usize, Vec<Part>) {
+    if let Some(t) = crate::heavy::transition(prev, next_kind) {
+        return t;
+    }
     let sk = sketch(prev);
     let beats = prev.bars as f32 * 4.0;
     let mut rng = Rng(prev.seed.wrapping_mul(7) | 1);
@@ -3088,6 +3129,13 @@ pub fn section_spec(spec: &Spec, kind: &str) -> (Spec, &'static [&'static str]) 
             &[]
         }
     };
+    // a heavy band's breakdown is where everyone comes down at once
+    if let Some(b) = crate::heavy::of(spec) {
+        s.lead = kind == "solo" || b.tune && matches!(kind, "chorus" | "drop");
+        s.energy = spec.energy;
+        s.crash = kind != "intro";
+        return (s, &[]);
+    }
     (s, out)
 }
 
@@ -3226,7 +3274,7 @@ pub(crate) fn section_session(sess: &Session, plan: &[Section], i: usize, slot: 
         if sec.only.iter().any(|o| o == "lead") {
             spec.lead = true;
         }
-        PARTS.into_iter().filter(|p| !sec.only.iter().any(|o| o == p)).collect()
+        PARTS.into_iter().filter(|p| !sec.only.iter().any(|o| o == p || *p == "kick" && o == "drums")).collect()
     };
     // a key change: this section (and the ones after it) up a step
     spec.root = (spec.root + sec.lift) % 12;
@@ -3476,7 +3524,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         let extra = format!("{}{}", if sec.lift > 0 { format!(", up {} semitone{} to {}", sec.lift, if sec.lift == 1 { "" } else { "s" }, tmp.spec.key_name()) } else { String::new() }, if sec.fade { ", fading out" } else { "" });
         lines.push(format!("  scene {}: {kind}, {len} bars, {}{}{extra}", slot + 1, chords.join(" "), {
             // the parts sitting out (a breakbeat only counts if the song has one)
-            let resting: Vec<&str> = out.iter().filter(|p| **p != "-" && **p != "sub" && (**p != "break" || sess.spec.breaks) && (**p != "sample" || crate::flip::sample(&sess.spec).is_some())).copied().collect();
+            let resting: Vec<&str> = out.iter().filter(|p| **p != "-" && **p != "sub" && **p != "kick" && (**p != "break" || sess.spec.breaks) && (**p != "sample" || crate::flip::sample(&sess.spec).is_some())).copied().collect();
             if resting.is_empty() { String::new() } else { format!(" (no {})", resting.join(", ")) }
         }) + &if knobs.is_empty() { String::new() } else { format!(", knobs moving on {knobs}") });
     }
@@ -3525,7 +3573,7 @@ pub fn session_song(sess: &mut Session, play: bool, timeline: bool) -> anyhow::R
         report.extend(lines);
         if play {
             play_timeline_from_top(&d);
-            report.push("  playing from the top of the arrangement".into());
+            report.push(format!("  playing from the top of the arrangement{}", crate::audio::warning(&d)));
         }
         return Ok(crate::dig::clean(&report.join("\n")));
     }
@@ -3746,7 +3794,7 @@ pub fn arrange(sess: &mut Session, play: bool) -> anyhow::Result<String> {
                 on.push(part.name);
             }
         }
-        fills.push(format!("{pk}→{nk} ({} bar{}: {})", fbars, if fbars > 1 { "s" } else { "" }, if is_peak(nk) { if pk == "breakdown" { "build, roll, gap" } else { "build and roll" } } else { "tom fill" }));
+        fills.push(format!("{pk}→{nk} ({} bar{}: {})", fbars, if fbars > 1 { "s" } else { "" }, if crate::heavy::of(&sess.spec).is_some() { if nk == "breakdown" { "one hit, then nothing" } else { "drum fill" } } else if is_peak(nk) { if pk == "breakdown" { "build, roll, gap" } else { "build and roll" } } else { "tom fill" }));
         let _ = on;
     }
     report.push(format!("  transitions: {}", fills.join(", ")));
@@ -3756,7 +3804,7 @@ pub fn arrange(sess: &mut Session, play: bool) -> anyhow::Result<String> {
     let _ = d.send("/live/app/show", &[Arg::Str("Arranger".into())]);
     if play {
         play_timeline_from_top(&d);
-        report.push("  playing from the top of the arrangement".into());
+        report.push(format!("  playing from the top of the arrangement{}", crate::audio::warning(&d)));
     }
     let gone: Vec<String> = std::mem::take(&mut *removed().lock().unwrap());
     if !gone.is_empty() {

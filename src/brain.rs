@@ -131,6 +131,8 @@ struct Now {
     key: String,
     #[serde(default)]
     blind: bool,
+    #[serde(default)]
+    thinks: bool,
 }
 
 fn home() -> PathBuf {
@@ -195,6 +197,7 @@ pub fn apply(cfg: &mut Config) {
         cfg.endpoint = n.endpoint;
         cfg.key = Some(n.key);
         cfg.blind = n.blind;
+        cfg.thinks = n.thinks;
     }
 }
 
@@ -210,7 +213,11 @@ pub struct Model {
 impl Model {
     /// GPU memory it takes, roughly: the files, the context, room to work
     fn need(&self) -> f32 {
-        self.gb + self.eyes.as_ref().and_then(|e| std::fs::metadata(e).ok()).map_or(0.0, |m| m.len() as f32 / 1e9) + if self.engine().is_some() { ROOM_OWN_GB } else { ROOM_GB }
+        let eyes = self.eyes.as_ref().and_then(|e| std::fs::metadata(e).ok()).map_or(0.0, |m| m.len() as f32 / 1e9);
+        if self.engine().is_some() {
+            return self.gb + eyes + ROOM_OWN_GB;
+        }
+        self.gb + eyes + ROOM_GB - self.facts().in_ram
     }
 
     /// A model that comes with its own engine (a special format): in its folder, or in "bin" beside it.
@@ -219,16 +226,96 @@ impl Model {
         [d.to_path_buf(), d.join("bin"), d.parent()?.join("bin")].into_iter().find(|d| d.join(ENGINE).is_file())
     }
 
-    /// Was it trained to guess a few words ahead (MTP)? Then the engine can check several at once.
-    fn guesses_ahead(&self) -> bool {
-        use std::io::Read;
-        let mut head = vec![];
-        // the settings are at the start of the file, before the word list
-        let _ = std::fs::File::open(&self.file).map(|f| f.take(4 << 20).read_to_end(&mut head));
-        const KEY: &[u8] = b".nextn_predict_layers";
-        // then the value's type (4 bytes) and the number
-        head.windows(KEY.len()).position(|w| w == KEY).and_then(|i| head.get(i + KEY.len() + 4)).is_some_and(|n| *n > 0)
+    fn facts(&self) -> Facts {
+        std::fs::File::open(&self.file).ok().and_then(|f| facts(&mut std::io::BufReader::with_capacity(1 << 20, f))).unwrap_or_default()
     }
+}
+
+/// What a model file says about itself.
+#[derive(Debug, Default, PartialEq)]
+struct Facts {
+    /// trained to guess a few words ahead (MTP): the engine can check several at once
+    guesses_ahead: bool,
+    /// it can think shorter or longer, but not stop thinking
+    thinks: bool,
+    /// GB of it the engine keeps in ordinary memory: the word table, when the output has its own
+    in_ram: f32,
+}
+
+/// Reads a GGUF file's settings and its list of tensors, without the tensors.
+fn facts<R: std::io::Read + std::io::Seek>(f: &mut std::io::BufReader<R>) -> Option<Facts> {
+    use std::io::{BufReader, Read};
+    fn n<R: Read>(f: &mut BufReader<R>, bytes: usize) -> Option<u64> {
+        let mut b = [0u8; 8];
+        f.read_exact(&mut b[..bytes]).ok()?;
+        Some(u64::from_le_bytes(b))
+    }
+    fn text<R: Read>(f: &mut BufReader<R>) -> Option<Vec<u8>> {
+        let len = n(f, 8)?;
+        let mut b = vec![];
+        (len < 16 << 20 && f.take(len).read_to_end(&mut b).ok()? as u64 == len).then_some(b)
+    }
+    let size = |t: u64| match t {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4..=6 => Some(4),
+        10..=12 => Some(8),
+        _ => None,
+    };
+    let mut out = Facts::default();
+    if n(f, 4)? != u32::from_le_bytes(*b"GGUF") as u64 {
+        return None;
+    }
+    n(f, 4)?;
+    let (tensors, settings) = (n(f, 8)?, n(f, 8)?);
+    for _ in 0..settings {
+        let key = text(f)?;
+        match n(f, 4)? {
+            8 => {
+                let v = text(f)?;
+                let has = |w: &[u8]| v.windows(w.len()).any(|x| x == w);
+                if key == b"tokenizer.chat_template" {
+                    out.thinks = has(b"reasoning_effort") && !has(b"enable_thinking");
+                }
+            }
+            9 => {
+                let (t, len) = (n(f, 4)?, n(f, 8)?);
+                match size(t) {
+                    Some(s) => f.seek_relative((s as i64).checked_mul(i64::try_from(len).ok()?)?).ok()?,
+                    None if t == 8 => {
+                        for _ in 0..len {
+                            let l = n(f, 8)?;
+                            f.seek_relative(i64::try_from(l).ok()?).ok()?;
+                        }
+                    }
+                    None => return None,
+                }
+            }
+            t => {
+                let v = n(f, size(t)?)?;
+                out.guesses_ahead |= key.ends_with(b".nextn_predict_layers") && v > 0;
+            }
+        }
+    }
+    let (mut table, mut own_output, mut starts) = (None, false, vec![]);
+    for _ in 0..tensors {
+        let name = text(f)?;
+        for _ in 0..n(f, 4)? {
+            n(f, 8)?;
+        }
+        n(f, 4)?;
+        let at = n(f, 8)?;
+        starts.push(at);
+        own_output |= name == b"output.weight";
+        if name == b"token_embd.weight" {
+            table = Some(at);
+        }
+    }
+    if let (Some(at), true) = (table, own_output) {
+        let end = starts.into_iter().filter(|s| *s > at).min();
+        out.in_ram = end.map_or(0.0, |e| (e - at) as f32 / 1e9);
+    }
+    Some(out)
 }
 
 /// "Qwen3.5-4B-Q4_K_M" and "Qwen3.5-4B-mmproj-F16" are both "qwen354b".
@@ -527,13 +614,15 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
                 bail!("something else is using port {PORT}, so I can't start a model there");
             }
             let room = gpu();
-            // no room for its vision half? words alone may still fit
+            // no room for its vision half? The processor can do the looking, slower; a model with
+            // its own engine goes without
             let blind = Model { eyes: None, ..m.clone() };
             let dropped = m.eyes.is_some() && room.is_some_and(|(free, _)| m.need() > free && blind.need() <= free);
-            if dropped {
+            let need = if dropped { blind.need() } else { m.need() };
+            let aside = dropped && m.engine().is_none();
+            if dropped && !aside {
                 m = blind;
             }
-            let need = m.need();
             let fits = room.is_none_or(|(free, _)| need <= free);
             if let Some((free, total)) = room.filter(|_| !fits && !anyway) {
                 if need <= total {
@@ -550,19 +639,24 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
             c.args(["--offline", "--no-webui", "-m"]).arg(&m.file).args(["--host", "127.0.0.1", "--port", &PORT.to_string(), "--alias", &m.name, "-c", "65536", "-fa", "on", "--parallel", "1", "--jinja"]);
             if let Some(e) = &m.eyes {
                 c.arg("--mmproj").arg(e);
+                if aside {
+                    c.args(["--no-mmproj-offload", "--image-max-tokens", "1024"]);
+                }
             }
             // special formats don't take the engine's own fitting well (minutes instead of seconds)
             c.args(if m.engine().is_some() { ["-ctk", "q4_0", "-ctv", "q4_0"] } else { ["-ctk", "q8_0", "-ctv", "q8_0"] });
-            if m.engine().is_some() && fits {
-                c.args(["--fit", "off", "-ngl", "99"]);
+            if fits {
+                // the engine's own spare room (1 GB) would push part of a snug model off the GPU
+                c.args(if m.engine().is_some() { ["--fit", "off", "-ngl", "99"].as_slice() } else { &["--fit-target", "256"] });
             }
-            if m.guesses_ahead() {
+            let facts = m.facts();
+            if facts.guesses_ahead {
                 c.args(["--spec-type", "draft-mtp"]);
             }
             c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::fs::File::create(&log)?);
             let mut child = hidden(&mut c).spawn().context("couldn't start the model host")?;
             tie_to_us(&child);
-            let now = Now { name: m.name.clone(), endpoint: format!("http://127.0.0.1:{PORT}/v1/chat/completions"), pid: child.id(), born: unsafe { born(std::os::windows::io::AsRawHandle::as_raw_handle(&child) as _) }, key, blind: m.eyes.is_none() };
+            let now = Now { name: m.name.clone(), endpoint: format!("http://127.0.0.1:{PORT}/v1/chat/completions"), pid: child.id(), born: unsafe { born(std::os::windows::io::AsRawHandle::as_raw_handle(&child) as _) }, key, thinks: facts.thinks, blind: m.eyes.is_none() };
             let t = Instant::now();
             loop {
                 if get(&format!("http://127.0.0.1:{PORT}/health"), 1000).is_some_and(|v| v["status"] == "ok") {
@@ -578,7 +672,7 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
                 std::thread::sleep(Duration::from_millis(400));
             }
             save(&Saved { now: Some(now), online: None, ..s })?;
-            Ok(format!("{} is loaded ({:.0} s){}", m.name, t.elapsed().as_secs_f32(), if m.eyes.is_some() { " and can see the screen when you ask" } else if dropped { ": text only, its vision part didn't fit on the GPU beside it" } else { ": text only, it can't see the screen" }))
+            Ok(format!("{} is loaded ({:.0} s){}", m.name, t.elapsed().as_secs_f32(), if aside { " and can see the screen when you ask; looking takes it 20 to 25 seconds, because that part runs on the processor" } else if m.eyes.is_some() { " and can see the screen when you ask" } else if dropped { ": text only, its vision part didn't fit on the GPU beside it" } else { ": text only, it can't see the screen" }))
         }
     }
 }
@@ -617,13 +711,40 @@ mod tests {
         assert!(name("Tiny3.5-4B-Q4_K_M").eyes.is_some());
         assert!(name("Other-2B.Q8_0").eyes.is_none());
         assert!((name("Huge-35B-UD-Q2_K").gb - 2e-6).abs() < 1e-9);
-        assert!(!name("Other-2B.Q8_0").guesses_ahead());
-        std::fs::write(d.join("Other-2B.Q8_0.gguf"), b"GGUF qwen.nextn_predict_layers\x04\0\0\0\x01\0\0\0 rest").unwrap();
-        assert!(name("Other-2B.Q8_0").guesses_ahead());
+        assert_eq!(name("Other-2B.Q8_0").facts(), Facts::default(), "not a real model file");
         assert_eq!(matching("tiny 4b", &m).len(), 1);
         assert_eq!(matching("b", &m).len(), 3);
         assert!(matching("nothing", &m).is_empty());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reads_what_a_model_file_says() {
+        let s = |t: &str| [&(t.len() as u64).to_le_bytes()[..], t.as_bytes()].concat();
+        let file = |template: &str, output: &str| {
+            let mut b = [&b"GGUF"[..], &3u32.to_le_bytes(), &3u64.to_le_bytes(), &3u64.to_le_bytes()].concat();
+            b.extend([s("x.nextn_predict_layers"), 4u32.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec()].concat());
+            b.extend([s("tokenizer.tokens"), 9u32.to_le_bytes().to_vec(), 8u32.to_le_bytes().to_vec(), 2u64.to_le_bytes().to_vec(), s("a"), s("bc")].concat());
+            b.extend([s("tokenizer.chat_template"), 8u32.to_le_bytes().to_vec(), s(template)].concat());
+            for (name, at) in [("token_embd.weight", 0u64), ("blk.0.weight", 2_000_000_000), (output, 3_000_000_000)] {
+                b.extend([s(name), 1u32.to_le_bytes().to_vec(), 5u64.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), at.to_le_bytes().to_vec()].concat());
+            }
+            facts(&mut std::io::BufReader::new(std::io::Cursor::new(b)))
+        };
+        assert_eq!(file("{{ reasoning_effort }}", "output.weight"), Some(Facts { guesses_ahead: true, thinks: true, in_ram: 2.0 }));
+        assert_eq!(file("reasoning_effort, enable_thinking", "blk.1.weight"), Some(Facts { guesses_ahead: true, thinks: false, in_ram: 0.0 }));
+    }
+
+    #[test]
+    fn a_model_that_always_thinks_gets_room_for_it() {
+        let ask = |thinks, quick| {
+            let mut b = serde_json::json!({"max_tokens": 700});
+            Config { thinks, ..Default::default() }.thinking(&mut b, quick);
+            (b["max_tokens"].as_u64().unwrap(), b["chat_template_kwargs"].clone())
+        };
+        assert_eq!(ask(true, true), (2700, serde_json::json!({"reasoning_effort": "low"})));
+        assert_eq!(ask(true, false), (2700, serde_json::json!({"reasoning_effort": "medium"})));
+        assert_eq!(ask(false, false), (700, serde_json::json!({"enable_thinking": false})));
     }
 
     #[test]

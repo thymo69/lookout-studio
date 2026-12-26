@@ -552,7 +552,16 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
     };
     let explicit = distinct.len() >= 3;
     let bent = !mentions.is_empty() || target_secs(&t).is_some() || has("key change") || has("modulat") || has("fade");
-    let fits = bent && !spec.form.is_empty() && distinct.iter().all(|k| spec.form.iter().any(|s| s.kind == *k));
+    let mut own = spec.form.clone();
+    if bent && !explicit && !own.is_empty() && crate::lingo::genre(text).is_some_and(|g| crate::heavy::band(g.names[0]).is_some()) {
+        // a heavy band keeps its form whatever it's asked for: what is missing goes in before the end
+        for (kind, _, only, size) in &mentions {
+            if !own.iter().any(|s| s.kind == *kind) {
+                own.insert(own.len() - 1, sec(kind, only.clone(), *size));
+            }
+        }
+    }
+    let fits = bent && !own.is_empty() && distinct.iter().all(|k| own.iter().any(|s| s.kind == *k));
     if explicit {
         // the form as written: each mention a section, repeats next to each other merged
         for (kind, _, only, size) in &mentions {
@@ -567,7 +576,7 @@ pub fn read(text: &str, spec: &mut Spec) -> Brief {
         }
     } else if fits {
         // this take's own form, bent to the sections, length, key change or fade asked for
-        form = spec.form.clone();
+        form = own;
         for (kind, _, only, size) in &mentions {
             for s in form.iter_mut().filter(|s| s.kind == *kind) {
                 if !only.is_empty() {

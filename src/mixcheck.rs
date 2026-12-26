@@ -27,12 +27,14 @@ pub struct Heard {
     pub peaks: Vec<(String, f32)>,
     /// part -> mean meter level while playing
     pub levels: Vec<(String, f32)>,
+    /// a heavy band: its guitars are as much the song as the bass is
+    pub riffs: bool,
 }
 
 /// Where each part's meter should sit relative to the loudest rhythm part (drums or break).
 fn target(part: &str) -> f32 {
     match part {
-        "drums" | "break" => 1.0,
+        "drums" | "break" | "kick" => 1.0,
         "bass" => 0.85,
         "chords" => 0.6,
         _ => 0.65,
@@ -208,11 +210,11 @@ pub fn fixes(h: &Heard, muted: &[String]) -> Vec<(String, f32, String)> {
             out.push((p.clone(), 0.1, "barely heard".into()));
             continue;
         }
-        if reference < 0.05 || p == "drums" || p == "break" && level("drums").is_none() {
+        if reference < 0.05 || p == "drums" || p == "kick" || p == "break" && level("drums").is_none() {
             continue;
         }
         // a break beside a kit is a texture behind it, or its equal (jungle): both are fine
-        let ratio = l / reference / target(p);
+        let ratio = l / reference / if h.riffs && p == "chords" { target("bass") } else { target(p) };
         if p == "break" && (0.3..1.3).contains(&ratio) {
             continue;
         }
@@ -251,13 +253,23 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
         std::thread::sleep(Duration::from_millis(300));
     }
     std::thread::sleep(Duration::from_millis(1200)); // the launch waits for the next bar
+    if let Some(t) = crate::audio::trouble(&d) {
+        anyhow::bail!(t);
+    }
+    // no sound there? Live may be playing to another output
+    let mut device = device.to_string();
+    if record(&device, 0.6, || true).map(|(x, _)| crate::audio::silent(&x)).unwrap_or(true) {
+        if let Some(o) = crate::audio::find_live() {
+            device = o;
+        }
+    }
     let loop_secs = sess.spec.bars as f32 * 4.0 * 60.0 / sess.spec.bpm;
     let secs = if secs > 0.0 { secs } else { loop_secs.clamp(6.0, 16.0) };
     let mut report = Vec::new();
     let mut total: Vec<(String, f32)> = Vec::new();
     for pass in 0..passes.max(1) {
         let mut sums: Vec<(f32, usize, f32)> = vec![(0.0, 0, 0.0); tracks.len()];
-        let (x, sr) = record(device, secs, || {
+        let (x, sr) = record(&device, secs, || {
             for (i, (_, t)) in tracks.iter().enumerate() {
                 if let Ok(v) = d.query("/live/track/get/output_meter_level", &[Arg::Int(*t as i32)]) {
                     if let Some(l) = v.get(1).and_then(|a| a.as_f32()) {
@@ -271,9 +283,10 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
         })?;
         let mut h = analyse(&x, sr);
         h.levels = tracks.iter().zip(&sums).map(|((p, _), (s, n, _))| (p.clone(), s / (*n).max(1) as f32)).collect();
+        h.riffs = crate::heavy::of(&sess.spec).is_some();
         h.peaks = tracks.iter().zip(&sums).map(|((p, _), (_, _, m))| (p.clone(), *m)).collect();
-        if h.rms_db < -60.0 {
-            anyhow::bail!("heard silence from \"{device}\" — is that the output Live plays to? (Live's Preferences → Audio → Output Device; pass device=\"part of its name\")");
+        if x.is_empty() || h.rms_db < -60.0 {
+            anyhow::bail!("heard silence from \"{device}\": the part may be muted, or Windows is (say \"no sound\" and I'll look for it)");
         }
         // tempo: does the sound pulse at the sketch's tempo? (a free guess at a jungle break
         // easily lands on 2/3 of it, so the known tempo is tested directly)
@@ -281,7 +294,7 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
         let guess = h.bpm.map(|(b, _)| format!(", free guess {b:.0}")).unwrap_or_default();
         let tempo = if fit >= 0.7 { format!("pulses at {:.0} BPM ✓ ({:.0}% fit{guess})", sess.spec.bpm, fit * 100.0) } else { format!("weak pulse at {:.0} BPM ({:.0}% fit{guess}) — check timing by ear", sess.spec.bpm, fit * 100.0) };
         // key: how much of what's pitched is in the sketch's scale
-        let scale: Vec<usize> = sess.spec.scale().iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
+        let scale = allowed(sess);
         let ink = in_key(&h.chroma, &scale);
         let heard = h.key.clone().map(|k| format!(", sounds like {k}")).unwrap_or_default();
         let csum: f32 = h.chroma.iter().sum::<f32>().max(1e-9);
@@ -325,7 +338,7 @@ pub fn check(sess: &mut Session, device: &str, secs: f32, fix: bool, passes: usi
         sess.save();
     }
     if by_part {
-        match part_check(&d, sess, device, &tracks) {
+        match part_check(&d, sess, &device, &tracks) {
             Ok((lines, heard)) => {
                 report.extend(lines);
                 for (p, dv, why) in low_end(&heard).into_iter().filter(|_| fix) {
@@ -369,6 +382,20 @@ pub struct PartHeard {
     pub low_share: f32,
     /// Live's meter for the track while it played alone (0..1)
     pub meter: f32,
+    /// how loud it is on its own, in dB
+    pub db: f32,
+}
+
+/// The pitch classes a part of this sketch may sound: its scale, or for a riff the notes it really
+/// plays (heavy music leaves the scale on purpose).
+fn allowed(sess: &Session) -> Vec<usize> {
+    if crate::heavy::of(&sess.spec).is_none() {
+        return sess.spec.scale().iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
+    }
+    let mut v: Vec<usize> = sketch(&sess.spec).parts.iter().filter(|p| p.name != "drums" && p.name != "kick").flat_map(|p| p.notes.iter().map(|n| n.pitch as usize % 12).collect::<Vec<_>>()).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// What to say about the parts heard alone: who strays out of key, who owns the low end.
@@ -380,7 +407,7 @@ pub fn part_notes(heard: &[PartHeard], key: &str, swap: &dyn Fn(&str) -> Option<
             continue;
         }
         let stray = h.stray.map(|(pc, sh)| format!(" (most outside: {} {:.0}%)", crate::producer::NAMES[pc], sh * 100.0)).unwrap_or_default();
-        let pitched = h.part != "drums" && h.part != "break";
+        let pitched = !["drums", "break", "kick"].contains(&h.part.as_str());
         let mut line = if pitched {
             if h.in_key >= 0.7 {
                 format!("  {}: {:.0}% in {key} ✓", h.part, h.in_key * 100.0)
@@ -391,12 +418,12 @@ pub fn part_notes(heard: &[PartHeard], key: &str, swap: &dyn Fn(&str) -> Option<
         } else {
             format!("  {}:", h.part)
         };
-        line.push_str(&format!(" {:.0}% low end", h.low_share * 100.0));
+        line.push_str(&format!(" {:.0}% low end, {:.1} dB", h.low_share * 100.0, h.db));
         out.push(line);
     }
     // the low end: who carries it
     let low = |p: &str| heard.iter().find(|h| h.part == p && h.meter >= 0.02).map(|h| h.low);
-    let kit = low("drums").unwrap_or(0.0).max(low("break").unwrap_or(0.0));
+    let kit = low("drums").unwrap_or(0.0).max(low("break").unwrap_or(0.0)).max(low("kick").unwrap_or(0.0));
     if let Some(b) = low("bass") {
         if kit > 2.0 * b {
             out.push(format!("  low end: the kick is {:.1}x the bass under 150 Hz — the bass may be thin here (laptop speakers cut lows), check on headphones", kit / b.max(1e-12)));
@@ -426,7 +453,7 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
             let _ = solo(i, false);
         }
     }
-    let scale: Vec<usize> = sess.spec.scale().iter().map(|pc| (*pc as usize + sess.spec.root as usize) % 12).collect();
+    let scale = allowed(sess);
     let secs = (sess.spec.bars as f32 * 4.0 * 60.0 / sess.spec.bpm).clamp(4.0, 6.0);
     let mut heard = Vec::new();
     let mut result = Ok(());
@@ -434,7 +461,12 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
         if sess.muted.contains(p) {
             continue;
         }
+        // the bass is heard with the sub that plays under it
+        let under = names.iter().position(|n| p == "bass" && n.eq_ignore_ascii_case("Lookout sub"));
         let _ = solo(*t, true);
+        if let Some(u) = under {
+            let _ = solo(u, true);
+        }
         std::thread::sleep(Duration::from_millis(400));
         let (mut msum, mut mn) = (0.0f32, 0usize);
         match record(device, secs, || {
@@ -449,11 +481,14 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
                 let total: f32 = h.chroma.iter().sum::<f32>().max(1e-9);
                 let stray = (0..12).filter(|pc| !scale.contains(pc)).max_by(|a, b| h.chroma[*a].partial_cmp(&h.chroma[*b]).unwrap()).map(|pc| (pc, h.chroma[pc] / total));
                 let lin = 10f32.powf(h.rms_db / 10.0);
-                heard.push(PartHeard { part: p.clone(), in_key: in_key(&h.chroma, &scale), stray, low: lin * h.low_share, low_share: h.low_share, meter: msum / mn.max(1) as f32 });
+                heard.push(PartHeard { part: p.clone(), in_key: in_key(&h.chroma, &scale), stray, low: lin * h.low_share, low_share: h.low_share, meter: msum / mn.max(1) as f32, db: h.rms_db });
             }
             Err(e) => result = Err(e),
         }
         let _ = solo(*t, false);
+        if let Some(u) = under {
+            let _ = solo(u, false);
+        }
         if result.is_err() {
             break;
         }
@@ -468,6 +503,10 @@ fn part_check(d: &Daw, sess: &Session, device: &str, tracks: &[(String, usize)])
     let style = sess.spec.style;
     let current = |p: &str| sess.sounds.get(p).cloned();
     let swap = |p: &str| -> Option<String> {
+        // a band is guitars
+        if crate::heavy::of(&sess.spec).is_some() {
+            return None;
+        }
         let (_, names) = crate::producer::sounds(style, p);
         let now = current(p).unwrap_or_default().to_lowercase();
         let pick = names.iter().skip(1).find(|n| !now.contains(&n.to_lowercase()))?;
@@ -576,7 +615,7 @@ mod tests {
 
     #[test]
     fn part_notes_name_the_problem() {
-        let ph = |part: &str, in_key: f32, low: f32| PartHeard { part: part.into(), in_key, stray: Some((4, 0.12)), low, low_share: 0.3, meter: 0.6 };
+        let ph = |part: &str, in_key: f32, low: f32| PartHeard { part: part.into(), in_key, stray: Some((4, 0.12)), low, low_share: 0.3, meter: 0.6, db: -20.0 };
         let heard = vec![ph("drums", 0.0, 1.0), ph("bass", 0.9, 0.2), ph("lead", 0.5, 0.0), ph("chords", 0.8, 0.15)];
         let n = part_notes(&heard, "F minor", &|p| Some(format!("swap the {p} for dub siren")));
         let all = n.join("\n");

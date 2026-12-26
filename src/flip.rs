@@ -109,6 +109,7 @@ pub fn says(spec: &Spec) -> Option<String> {
 fn taste(style: Style, genre: &str) -> (usize, &'static [char]) {
     use Style::*;
     match genre {
+        _ if crate::heavy::band(genre).is_some() => (0, &[]),
         "uk garage" | "future garage" | "speed garage" | "jersey club" | "footwork" => (65, &['v', 'v', 'v', 'k']),
         "boom bap" | "chillhop" | "trip hop" | "phonk" | "vaporwave" => (60, &['k', 'k', 'g', 'v']),
         "disco house" | "deep house" | "bass house" | "tech house" | "uk bass" | "uk funky" => (45, &['v', 'v', 'k', 'p']),

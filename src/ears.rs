@@ -260,21 +260,6 @@ pub fn stop() {
 
 const EARS_TRACK: &str = "Lookout ears";
 
-/// The output Live was last heard on, when that isn't the Windows default.
-static HEARD_ON: Mutex<Option<String>> = Mutex::new(None);
-
-/// The output Live plays to: the one named in LOOKOUT_DAW_OUT, the one it was heard on, or the
-/// Windows default.
-pub fn device() -> String {
-    std::env::var("LOOKOUT_DAW_OUT").ok().or_else(|| HEARD_ON.lock().unwrap().clone()).unwrap_or_else(|| "default".into())
-}
-
-/// Every audio output by name.
-fn outputs() -> Vec<String> {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    cpal::default_host().output_devices().map(|v| v.filter_map(|d| d.description().ok().map(|x| x.name().to_string())).collect()).unwrap_or_default()
-}
-
 /// Play and measure up to `limit` sounds not measured yet, on a track made for it and removed
 /// afterwards. Progress is kept as it goes, so it can be stopped and carried on later.
 pub fn audition(limit: usize, say: &dyn Fn(String)) -> anyhow::Result<String> {
@@ -340,20 +325,20 @@ pub fn audition(limit: usize, say: &dyn Fn(String)) -> anyhow::Result<String> {
                 got
             };
             let quiet_take = |x: &[f32]| x.iter().all(|v| v.abs() < 1e-3);
-            let (mut x, mut sr) = play(&device())?;
+            let (mut x, mut sr) = play(&crate::audio::live_out())?;
             // nothing yet, twice: Live may be playing to another output than Windows' own
             if done == quiet.len() && quiet.len() == 1 && quiet_take(&x) && std::env::var_os("LOOKOUT_DAW_OUT").is_none() {
-                for o in outputs() {
-                    if let Ok(got) = play(&o).map_err(|_| ()) {
-                        if !quiet_take(&got.0) {
-                            say(format!("Live is playing to {o}: listening there"));
-                            *HEARD_ON.lock().unwrap() = Some(o);
-                            (x, sr) = got;
-                            // the first one wasn't silent, it was missed: next time
-                            quiet.clear();
-                            break;
-                        }
-                    }
+                let _ = d.send("/live/clip/fire", &[t.clone(), Arg::Int(0)]);
+                if let Some(t) = crate::audio::trouble(&d) {
+                    anyhow::bail!(t);
+                }
+                let found = crate::audio::find_live();
+                d.send("/live/song/stop_playing", &[])?;
+                if let Some(o) = found {
+                    say(format!("Live is playing to {o}: listening there"));
+                    (x, sr) = play(&crate::audio::live_out())?;
+                    // the first one wasn't silent, it was missed: next time
+                    quiet.clear();
                 }
             }
             let p = if kind == 0 { measure_kit(&x, sr) } else { measure(&x, sr, 1.0) };
@@ -469,7 +454,7 @@ fn listen_along(sess: &Session, run: u64) -> Option<String> {
         }
         true
     };
-    let mix = crate::mixcheck::record(&device(), 90.0, &mut listen);
+    let mix = crate::mixcheck::record(&crate::audio::live_out(), 90.0, &mut listen);
     // no recording device? the meters still tell
     if mix.is_err() {
         while start.elapsed().as_secs() < 90 && listen() {

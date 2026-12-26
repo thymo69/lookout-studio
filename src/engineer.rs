@@ -58,6 +58,8 @@ pub fn plan(style: Style, part: &str) -> Strip {
         // the box out of the kit
         "drums" => Strip { low: if kick { 1.5 } else { -1.0 }, mid: -2.0, mid_hz: 400.0, high: 1.0, ..flat },
         // the break leaves the bottom to the kick
+        // all weight: nothing taken off it
+        "kick" => Strip { low: 2.0, high: -2.0, mono: true, ..flat },
         "sample" => Strip { cut: true, low: -3.0, mid: -3.0, mid_hz: 350.0, high: 1.0, ..flat },
         "break" => Strip { cut: true, low: -3.0, mid: -2.5, mid_hz: 300.0, high: 1.0, ..flat },
         "bass" => Strip { low: if kick { -1.5 } else { 1.5 }, mid: -2.0, mid_hz: 300.0, mono: true, ..flat },
@@ -92,6 +94,17 @@ pub fn strip(sess: &Session, part: &str) -> Strip {
     // with a sub under it the bass sound leaves the bottom alone
     if part == "bass" && !sess.deck && producer::sub_under(&sess.spec, sess.sounds.get("bass").map(|x| x.as_str())) {
         s.low = -4.0;
+    }
+    // a heavy band's bass shakes the floor and growls
+    if part == "bass" && crate::heavy::of(&sess.spec).is_some() {
+        (s.low, s.mid, s.mid_hz) = (if sess.deck { 6.0 } else { 1.0 }, 4.0, 800.0);
+    }
+    // and its guitars are all fuzz: the thick part under it is the bass's
+    if part == "chords" && crate::heavy::of(&sess.spec).is_some() {
+        (s.low, s.mid, s.mid_hz, s.high) = (-6.0, -6.0, 220.0, 4.0);
+    }
+    if part == "lead" && crate::heavy::of(&sess.spec).is_some() {
+        (s.mid, s.mid_hz, s.high) = (3.0, 1200.0, -4.0);
     }
     // a bass sample was mixed by whoever made it
     let own = sess.sounds.get("bass").or(sess.spec.roll.as_ref().and_then(|r| r.sounds.get("bass"))).is_some_and(|x| x.starts_with("mine:"));
@@ -128,7 +141,7 @@ pub fn level(style: Style, part: &str) -> f32 {
         // jungle is its break: the bass and the sub stay under it
         "bass" if style == Style::Jungle => -13.0,
         "sub" if style == Style::Jungle => -17.5,
-        "drums" => -12.0,
+        "drums" | "kick" => -12.0,
         "bass" => -11.0,
         "sub" => -11.0,
         "chords" => -12.0,
@@ -349,6 +362,10 @@ pub fn roll(spec: &Spec, words: &str) -> Vec<String> {
         return Vec::new();
     }
     let asked: Vec<&Touch> = TOUCHES.iter().filter(|t| has(&words, t.words)).collect();
+    // a band keeps the club's tricks for when they're asked for
+    if crate::heavy::of(spec).is_some() {
+        return asked.iter().map(|a| a.name.to_string()).collect();
+    }
     // its own dice, so everything else about the take stays as rolled
     let mut r = Rand(spec.seed ^ 0x656e_6769_6e65);
     loop {

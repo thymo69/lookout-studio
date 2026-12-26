@@ -59,6 +59,8 @@ pub enum Intent {
     Recall(String),
     /// the model Lookout thinks with: list, load, unload
     Model(crate::brain::Ask),
+    /// audio devices, and why nothing is heard
+    Audio(crate::audio::Ask),
     /// find, connect or pair a Bluetooth speaker
     Bluetooth(crate::bluetooth::Ask),
     /// show the note for a while
@@ -97,7 +99,7 @@ pub const HELP: &str = "say it in plain words:\n\
   study C:\\music\\song.mp3 · make a song like the reference · learn the sounds\n\
   listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
   build on what I'm playing · jam with me · stop jamming · what note is this · stop\n\
-  find bluetooth devices · connect to the speaker · pair with the …\n\
+  no sound · what audio devices do I have · find bluetooth devices · connect to the speaker · pair with the …\n\
   what models do I have · load the qwen model · unload the model · use claude";
 
 fn on_off(rest: &str) -> Option<bool> {
@@ -118,6 +120,9 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     }
     if let Some(a) = crate::brain::words(q) {
         return Intent::Model(a);
+    }
+    if let Some(a) = crate::audio::words(q) {
+        return Intent::Audio(a);
     }
     if let Some(a) = crate::bluetooth::words(q) {
         return Intent::Bluetooth(a);
@@ -485,6 +490,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     let r = match i {
         Intent::Sky(on) => if on { crate::skyplay::play(say) } else { crate::skyplay::stop() },
         Intent::Model(a) => crate::brain::run(a, say),
+        Intent::Audio(a) => crate::audio::run(a, say),
         Intent::Bluetooth(a) => crate::bluetooth::run(a, say),
         Intent::Endless(a) => return Some(crate::endless::run(a)),
         Intent::Sketch(req) => {
@@ -600,7 +606,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
         Intent::Check { fix, parts } => {
             let Some(mut sess) = Session::load() else { return Some(no_sketch()) };
             say("listening to the mix…".into());
-            let device = crate::ears::device();
+            let device = crate::audio::live_out();
             crate::mixcheck::check(&mut sess, &device, 0.0, fix, 2, parts)
         }
         Intent::Recreate(src, style, bars) => recreate::run_loop(src, style, bars, say),
@@ -802,7 +808,7 @@ fn study(what: Option<String>, say: &dyn Fn(String)) -> anyhow::Result<String> {
         None => {
             let secs = recreate::default_secs();
             say(format!("listening to what's playing for {secs:.0} s"));
-            recreate::record(&crate::ears::device(), secs)?
+            recreate::record(&crate::audio::live_out(), secs)?
         }
     };
     anyhow::ensure!(clip.samples.iter().any(|v| v.abs() > 1e-3), "heard only silence: is the song playing through the default output?");
