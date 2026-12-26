@@ -194,7 +194,7 @@ pub fn point_on(cfg: &Config, img: &image::RgbaImage, what: &str) -> Result<(i32
     let mut cfg = cfg.clone();
     if let Some(e) = &cfg.eyes {
         cfg.endpoint = e.clone();
-        (cfg.key, cfg.claude) = (None, None);
+        (cfg.key, cfg.claude, cfg.blind) = (None, None, false);
     }
     cfg.voice = crate::config::Voice::Plain;
     cfg.frames = 1;
@@ -933,7 +933,7 @@ pub fn run_request(cfg: &Config, shared: &Arc<Shared>, request: &str) {
             summary = Some("Done.".into());
         }
     }
-    let native = cfg.native.as_deref().filter(|_| cfg.claude.is_none()).and_then(crate::native::Flavor::from_name);
+    let native = cfg.native.as_deref().filter(|_| cfg.claude.is_none() && !cfg.blind).and_then(crate::native::Flavor::from_name);
     // native models do one action per reply, so they get more rounds
     let rounds = if native.is_some() { 16 } else { ROUNDS };
     let mut acted_any = summary.is_some();
@@ -1008,7 +1008,7 @@ pub fn run_request(cfg: &Config, shared: &Arc<Shared>, request: &str) {
                 .and_then(|i| crate::model::jpeg_data_url(&crate::capture::downscale(&i, 1440)).ok())
                 .unwrap_or_default();
             crate::native::messages(f, &format!("{request}{game_note}"), &run.history, &url)
-        } else if cfg.live && cfg.claude.is_none() {
+        } else if cfg.live && cfg.claude.is_none() && !cfg.blind {
             // (Claude is poor at 0-1000 positions: it uses the numbered controls and `point`)
             let frame = crate::capture::Grabber::new(cfg.monitor)
                 .and_then(|g| g.grab())

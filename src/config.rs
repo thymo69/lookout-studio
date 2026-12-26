@@ -8,6 +8,8 @@ pub struct Config {
     pub key: Option<String>,
     /// ask this Claude model instead of `endpoint`
     pub claude: Option<String>,
+    /// the model reads words only: send no pictures
+    pub blind: bool,
     pub interval_ms: u64,
     pub frames: usize,
     pub max_width: u32,
@@ -104,6 +106,7 @@ impl Default for Config {
             endpoint: "http://127.0.0.1:8080/v1/chat/completions".into(),
             key: None,
             claude: None,
+            blind: false,
             model: "local".into(),
             interval_ms: 1000,
             frames: 1,

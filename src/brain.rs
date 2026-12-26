@@ -18,6 +18,8 @@ const ENTRY: &std::ffi::CStr = c"?llama_server@@YAHHPEAPEAD@Z";
 const PORT: u16 = 8091;
 /// room for 64K of context and the screenshots, on top of the file itself
 const ROOM_GB: f32 = 1.5;
+/// the same for a model with its own engine, whose context is kept smaller (4 bits)
+const ROOM_OWN_GB: f32 = 1.2;
 const FAMILIES: [&str; 16] = ["qwen", "gemma", "llama", "mistral", "ministral", "phi", "holo", "fara", "lfm", "sico", "nemotron", "deepseek", "glm", "gpt-oss", "granite", "smol"];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +73,12 @@ pub fn words(q: &str) -> Option<Ask> {
     if let Some(r) = ["load ", "switch to ", "use "].iter().find_map(|p| l.strip_prefix(p)).filter(|_| model || family) {
         return Some(load(r));
     }
+    // or just the name of a model on this PC
+    if let Some(Ask::Load(n, any)) = l.strip_prefix("load ").map(load) {
+        if n.len() > 3 && !matching(&n, &models()).is_empty() {
+            return Some(Ask::Load(n, any));
+        }
+    }
     if model && ["what models", "which models", "list models", "list my models", "list the models", "show models", "show my models", "find models", "my models"].iter().any(|p| l.starts_with(p)) {
         return Some(Ask::List);
     }
@@ -121,6 +129,8 @@ struct Now {
     born: u64,
     /// the host's own key, so web pages and other programs can't use the model
     key: String,
+    #[serde(default)]
+    blind: bool,
 }
 
 fn home() -> PathBuf {
@@ -184,6 +194,7 @@ pub fn apply(cfg: &mut Config) {
     } else if let Some(n) = s.now.filter(|n| process(n, false)) {
         cfg.endpoint = n.endpoint;
         cfg.key = Some(n.key);
+        cfg.blind = n.blind;
     }
 }
 
@@ -199,7 +210,7 @@ pub struct Model {
 impl Model {
     /// GPU memory it takes, roughly: the files, the context, room to work
     fn need(&self) -> f32 {
-        self.gb + self.eyes.as_ref().and_then(|e| std::fs::metadata(e).ok()).map_or(0.0, |m| m.len() as f32 / 1e9) + ROOM_GB
+        self.gb + self.eyes.as_ref().and_then(|e| std::fs::metadata(e).ok()).map_or(0.0, |m| m.len() as f32 / 1e9) + if self.engine().is_some() { ROOM_OWN_GB } else { ROOM_GB }
     }
 
     /// A model that comes with its own engine (a special format): in its folder, or in "bin" beside it.
@@ -443,7 +454,7 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
                 bail!("I found no models. Say \"my models are in D:\\models\" with the folder your .gguf files are in");
             }
             let room = gpu().map(|(_, t)| t);
-            let (fit, big): (Vec<_>, Vec<_>) = all.iter().partition(|m| room.is_none_or(|t| m.need() <= t));
+            let (fit, big): (Vec<_>, Vec<_>) = all.iter().partition(|m| room.is_none_or(|t| m.need() <= t || (Model { eyes: None, ..(*m).clone() }).need() <= t));
             let list = |v: &[&Model]| v.iter().map(|m| format!("  {}", line(m))).collect::<Vec<_>>().join("\n");
             let mut out = format!("models on this PC:\n{}", list(&fit));
             if !big.is_empty() {
@@ -499,7 +510,7 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
             let s = saved();
             let all = find_models(&folders(&s));
             let hits = matching(&who, &all);
-            let m = match hits.as_slice() {
+            let mut m = match hits.as_slice() {
                 [] => bail!("no model called \"{who}\" on this PC: \"what models do I have\" lists them"),
                 [m] => (*m).clone(),
                 many => bail!("which one: {}?", many.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")),
@@ -515,8 +526,16 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
             if served(PORT).is_some() {
                 bail!("something else is using port {PORT}, so I can't start a model there");
             }
+            let room = gpu();
+            // no room for its vision half? words alone may still fit
+            let blind = Model { eyes: None, ..m.clone() };
+            let dropped = m.eyes.is_some() && room.is_some_and(|(free, _)| m.need() > free && blind.need() <= free);
+            if dropped {
+                m = blind;
+            }
             let need = m.need();
-            if let Some((free, total)) = gpu().filter(|(free, _)| need > *free && !anyway) {
+            let fits = room.is_none_or(|(free, _)| need <= free);
+            if let Some((free, total)) = room.filter(|_| !fits && !anyway) {
                 if need <= total {
                     bail!("{} needs about {need:.0} GB on the GPU and {free:.0} GB is free: another program is using it (a model in another app, a game). Close that, or say \"load {who} anyway\"", m.name);
                 }
@@ -528,9 +547,14 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
             let key = crate::control::random_token();
             let mut c = std::process::Command::new(std::env::current_exe()?);
             c.arg(HOST_FLAG).arg(&engine).current_dir(&engine).env("LLAMA_API_KEY", &key);
-            c.args(["--offline", "--no-webui", "-m"]).arg(&m.file).args(["--host", "127.0.0.1", "--port", &PORT.to_string(), "--alias", &m.name, "-c", "65536", "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "--parallel", "1", "--jinja"]);
+            c.args(["--offline", "--no-webui", "-m"]).arg(&m.file).args(["--host", "127.0.0.1", "--port", &PORT.to_string(), "--alias", &m.name, "-c", "65536", "-fa", "on", "--parallel", "1", "--jinja"]);
             if let Some(e) = &m.eyes {
                 c.arg("--mmproj").arg(e);
+            }
+            // special formats don't take the engine's own fitting well (minutes instead of seconds)
+            c.args(if m.engine().is_some() { ["-ctk", "q4_0", "-ctv", "q4_0"] } else { ["-ctk", "q8_0", "-ctv", "q8_0"] });
+            if m.engine().is_some() && fits {
+                c.args(["--fit", "off", "-ngl", "99"]);
             }
             if m.guesses_ahead() {
                 c.args(["--spec-type", "draft-mtp"]);
@@ -538,7 +562,7 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
             c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::fs::File::create(&log)?);
             let mut child = hidden(&mut c).spawn().context("couldn't start the model host")?;
             tie_to_us(&child);
-            let now = Now { name: m.name.clone(), endpoint: format!("http://127.0.0.1:{PORT}/v1/chat/completions"), pid: child.id(), born: unsafe { born(std::os::windows::io::AsRawHandle::as_raw_handle(&child) as _) }, key };
+            let now = Now { name: m.name.clone(), endpoint: format!("http://127.0.0.1:{PORT}/v1/chat/completions"), pid: child.id(), born: unsafe { born(std::os::windows::io::AsRawHandle::as_raw_handle(&child) as _) }, key, blind: m.eyes.is_none() };
             let t = Instant::now();
             loop {
                 if get(&format!("http://127.0.0.1:{PORT}/health"), 1000).is_some_and(|v| v["status"] == "ok") {
@@ -554,7 +578,7 @@ pub fn run(a: Ask, say: &dyn Fn(String)) -> Result<String> {
                 std::thread::sleep(Duration::from_millis(400));
             }
             save(&Saved { now: Some(now), online: None, ..s })?;
-            Ok(format!("{} is loaded ({:.0} s){}", m.name, t.elapsed().as_secs_f32(), if m.eyes.is_some() { " and can see the screen when you ask" } else { ": text only, it can't see the screen" }))
+            Ok(format!("{} is loaded ({:.0} s){}", m.name, t.elapsed().as_secs_f32(), if m.eyes.is_some() { " and can see the screen when you ask" } else if dropped { ": text only, its vision part didn't fit on the GPU beside it" } else { ": text only, it can't see the screen" }))
         }
     }
 }
@@ -632,6 +656,10 @@ mod tests {
         }
         let (r, ms) = crate::model::ask(&c, &[img], Some("what colour is the square?")).unwrap();
         println!("{ms} ms: {} {:?}", r.summary, r.detections);
+        if c.blind {
+            assert!(!r.summary.is_empty() && r.detections.is_empty());
+            return;
+        }
         assert!(r.summary.to_lowercase().contains("red"), "{}", r.summary);
         let d = &r.detections[0];
         assert!((d.x0 - 0.586).abs() < 0.05 && (d.y1 - 0.694).abs() < 0.05, "{d:?}");

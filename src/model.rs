@@ -159,10 +159,19 @@ pub fn jpeg_data_url(img: &RgbaImage) -> anyhow::Result<String> {
 }
 
 pub fn build_request(cfg: &Config, frames: &[RgbaImage], task: Option<&str>) -> anyhow::Result<Value> {
+    if cfg.blind {
+        let voice = voice_prompt(cfg.voice).unwrap_or_default();
+        let said = format!("You are Lookout, a musician's helper on this PC. You can't see the screen. If a question needs that, say so. Answer in at most three plain sentences. {voice}\nThe user asked: \"{}\"", task.unwrap_or(""));
+        return Ok(finish(cfg, json!(said)));
+    }
     let mut content = vec![json!({"type": "text", "text": prompt(cfg, task)})];
     for f in frames {
         content.push(json!({"type": "image_url", "image_url": {"url": jpeg_data_url(f)?}}));
     }
+    Ok(finish(cfg, json!(content)))
+}
+
+fn finish(cfg: &Config, content: Value) -> Value {
     let mut body = json!({
         "model": cfg.model,
         "temperature": 0,
@@ -172,10 +181,13 @@ pub fn build_request(cfg: &Config, frames: &[RgbaImage], task: Option<&str>) -> 
     if cfg.think_off {
         body["chat_template_kwargs"] = json!({"enable_thinking": false});
     }
-    Ok(body)
+    body
 }
 
 pub fn ask(cfg: &Config, frames: &[RgbaImage], task: Option<&str>) -> anyhow::Result<(Reading, u128)> {
+    if cfg.blind && cfg.grounding {
+        anyhow::bail!("the loaded model reads words only, it can't look at the screen");
+    }
     let (w, h) = frames.last().map(|f| f.dimensions()).unwrap_or((1, 1));
     let body = build_request(cfg, frames, task)?;
     let started = std::time::Instant::now();
@@ -189,6 +201,9 @@ pub fn ask(cfg: &Config, frames: &[RgbaImage], task: Option<&str>) -> anyhow::Re
     let v: Value = resp.body_mut().read_json()?;
     let ms = started.elapsed().as_millis();
     let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
+    if cfg.blind {
+        return Ok((Reading { summary: text.trim().to_string(), ..Default::default() }, ms));
+    }
     Ok((parse_reading(text, cfg.coords, w, h), ms))
 }
 
@@ -302,6 +317,15 @@ fn parse_reading_array(text: &str, mode: CoordMode, w: u32, h: u32) -> Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_words_only_model_gets_no_picture() {
+        let c = Config { blind: true, ..Default::default() };
+        let b = build_request(&c, &[RgbaImage::new(8, 8)], Some("what is a tritone")).unwrap().to_string();
+        assert!(b.contains("tritone") && !b.contains("image_url"), "{b}");
+        let b = build_request(&Config::default(), &[RgbaImage::new(8, 8)], Some("x")).unwrap().to_string();
+        assert!(b.contains("image_url"));
+    }
 
     #[test]
     fn parses_qwen_style_boxes_and_summary() {

@@ -144,8 +144,8 @@ pub fn run(cfg: Config, shared: Arc<Shared>) {
         // an online model is asked only when you ask: watching would send every change of the screen
         let mut now = cfg.clone();
         crate::brain::apply(&mut now);
-        if task.is_none() && now.endpoint != cfg.endpoint && !crate::act::is_local(&now.endpoint) {
-            shared.set_status("ready (watching needs a local model)");
+        if task.is_none() && (now.blind || now.endpoint != cfg.endpoint && !crate::act::is_local(&now.endpoint)) {
+            shared.set_status("ready (watching needs a local model that sees)");
             continue;
         }
         let change = change_amount(&last_sent, &th);
