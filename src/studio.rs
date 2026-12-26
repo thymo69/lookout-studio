@@ -57,6 +57,8 @@ pub enum Intent {
     Remember(String),
     Forget(String),
     Recall(String),
+    /// the model Lookout thinks with: list, load, unload
+    Model(crate::brain::Ask),
     /// find, connect or pair a Bluetooth speaker
     Bluetooth(crate::bluetooth::Ask),
     /// show the note for a while
@@ -95,7 +97,8 @@ pub const HELP: &str = "say it in plain words:\n\
   study C:\\music\\song.mp3 · make a song like the reference · learn the sounds\n\
   listen to this track and rebuild it · remake C:\\music\\song.mp3 as jungle\n\
   build on what I'm playing · jam with me · stop jamming · what note is this · stop\n\
-  find bluetooth devices · connect to the speaker · pair with the …";
+  find bluetooth devices · connect to the speaker · pair with the …\n\
+  what models do I have · load the qwen model · unload the model · use claude";
 
 fn on_off(rest: &str) -> Option<bool> {
     match rest.trim() {
@@ -112,6 +115,9 @@ pub fn route(q: &str, has_session: bool) -> Intent {
     let has = |w: &[&str]| w.iter().any(|x| l.contains(x));
     if let Some(on) = crate::skyplay::asked(q) {
         return Intent::Sky(on);
+    }
+    if let Some(a) = crate::brain::words(q) {
+        return Intent::Model(a);
     }
     if let Some(a) = crate::bluetooth::words(q) {
         return Intent::Bluetooth(a);
@@ -478,6 +484,7 @@ pub fn run(i: Intent, say: &dyn Fn(String)) -> Option<String> {
     }
     let r = match i {
         Intent::Sky(on) => if on { crate::skyplay::play(say) } else { crate::skyplay::stop() },
+        Intent::Model(a) => crate::brain::run(a, say),
         Intent::Bluetooth(a) => crate::bluetooth::run(a, say),
         Intent::Endless(a) => return Some(crate::endless::run(a)),
         Intent::Sketch(req) => {

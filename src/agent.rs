@@ -93,7 +93,7 @@ fn mock_reading(tick: u64) -> Reading {
     Reading { detections, summary: "mock mode: fake boxes, no model".into() }
 }
 
-pub fn run(mut cfg: Config, shared: Arc<Shared>) {
+pub fn run(cfg: Config, shared: Arc<Shared>) {
     *shared.voice.lock().unwrap() = cfg.voice;
     let grabber = match Grabber::new(cfg.monitor) {
         Ok(g) => g,
@@ -141,17 +141,24 @@ pub fn run(mut cfg: Config, shared: Arc<Shared>) {
             shared.set_status("mock");
             continue;
         }
+        // an online model is asked only when you ask: watching would send every change of the screen
+        let mut now = cfg.clone();
+        crate::brain::apply(&mut now);
+        if task.is_none() && now.endpoint != cfg.endpoint && !crate::act::is_local(&now.endpoint) {
+            shared.set_status("ready (watching needs a local model)");
+            continue;
+        }
         let change = change_amount(&last_sent, &th);
         let idle = last_send_at.elapsed() >= Duration::from_millis(cfg.max_idle_ms);
         if task.is_none() && change < cfg.change_threshold && !idle {
             shared.set_status(format!("watching (change {change:.1})"));
             continue;
         }
-        cfg.voice = *shared.voice.lock().unwrap();
+        now.voice = *shared.voice.lock().unwrap();
         let frames: Vec<RgbaImage> = ring.iter().cloned().collect();
         shared.busy.store(true, Ordering::Relaxed);
         shared.set_status(format!("asking model ({} frame{})", frames.len(), if frames.len() == 1 { "" } else { "s" }));
-        match model::ask(&cfg, &frames, task.as_deref()) {
+        match model::ask(&now, &frames, task.as_deref()) {
             Ok((reading, ms)) => {
                 shared.set_status(format!("ok, {} boxes", reading.detections.len()));
                 *shared.latency_ms.lock().unwrap() = ms;

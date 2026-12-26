@@ -4,6 +4,10 @@
 pub struct Config {
     pub endpoint: String,
     pub model: String,
+    /// sent as "Authorization: Bearer …" (the built-in host's own key, or an online API's)
+    pub key: Option<String>,
+    /// ask this Claude model instead of `endpoint`
+    pub claude: Option<String>,
     pub interval_ms: u64,
     pub frames: usize,
     pub max_width: u32,
@@ -98,6 +102,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             endpoint: "http://127.0.0.1:8080/v1/chat/completions".into(),
+            key: None,
+            claude: None,
             model: "local".into(),
             interval_ms: 1000,
             frames: 1,

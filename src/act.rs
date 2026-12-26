@@ -194,6 +194,7 @@ pub fn point_on(cfg: &Config, img: &image::RgbaImage, what: &str) -> Result<(i32
     let mut cfg = cfg.clone();
     if let Some(e) = &cfg.eyes {
         cfg.endpoint = e.clone();
+        (cfg.key, cfg.claude) = (None, None);
     }
     cfg.voice = crate::config::Voice::Plain;
     cfg.frames = 1;
@@ -799,6 +800,10 @@ impl Run<'_> {
 
 /// Streams the model's reply and hands over each finished line as soon as it is complete.
 fn stream_lines(cfg: &Config, messages: Value, mut on_line: impl FnMut(&str) -> bool) -> anyhow::Result<()> {
+    if let Some(m) = &cfg.claude {
+        crate::claude::ask(m, &messages)?.lines().all(|l| on_line(l.trim()));
+        return Ok(());
+    }
     let mut body = json!({
         "model": cfg.model,
         "temperature": 0,
@@ -809,8 +814,7 @@ fn stream_lines(cfg: &Config, messages: Value, mut on_line: impl FnMut(&str) -> 
     if cfg.think_off {
         body["chat_template_kwargs"] = json!({"enable_thinking": false});
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).build().into();
-    let resp = agent.post(&cfg.endpoint).send_json(&body)?;
+    let resp = crate::brain::post(cfg, 180).send_json(&body)?;
     let reader = std::io::BufReader::new(resp.into_body().into_reader());
     let mut buf = String::new();
     for raw in reader.lines() {
@@ -838,6 +842,9 @@ fn stream_lines(cfg: &Config, messages: Value, mut on_line: impl FnMut(&str) -> 
 }
 
 pub fn run_request(cfg: &Config, shared: &Arc<Shared>, request: &str) {
+    let mut cfg = cfg.clone();
+    crate::brain::apply(&mut cfg);
+    let cfg = &cfg;
     shared.act_stop.store(false, Ordering::Relaxed);
     *shared.act_stop_why.lock().unwrap() = String::new();
     *shared.expected_cursor.lock().unwrap() = cursor();
@@ -926,7 +933,7 @@ pub fn run_request(cfg: &Config, shared: &Arc<Shared>, request: &str) {
             summary = Some("Done.".into());
         }
     }
-    let native = cfg.native.as_deref().and_then(crate::native::Flavor::from_name);
+    let native = cfg.native.as_deref().filter(|_| cfg.claude.is_none()).and_then(crate::native::Flavor::from_name);
     // native models do one action per reply, so they get more rounds
     let rounds = if native.is_some() { 16 } else { ROUNDS };
     let mut acted_any = summary.is_some();
@@ -1001,7 +1008,8 @@ pub fn run_request(cfg: &Config, shared: &Arc<Shared>, request: &str) {
                 .and_then(|i| crate::model::jpeg_data_url(&crate::capture::downscale(&i, 1440)).ok())
                 .unwrap_or_default();
             crate::native::messages(f, &format!("{request}{game_note}"), &run.history, &url)
-        } else if cfg.live {
+        } else if cfg.live && cfg.claude.is_none() {
+            // (Claude is poor at 0-1000 positions: it uses the numbered controls and `point`)
             let frame = crate::capture::Grabber::new(cfg.monitor)
                 .and_then(|g| g.grab())
                 .ok()
@@ -1025,7 +1033,7 @@ pub fn run_request(cfg: &Config, shared: &Arc<Shared>, request: &str) {
         let mut cmds: Vec<Cmd> = Vec::new();
         let mut full = String::new();
         let r = if native == Some(crate::native::Flavor::Holo) {
-            crate::native::holo_call(&cfg.endpoint, &cfg.model, messages).map(|t| {
+            crate::native::holo_call(cfg, messages).map(|t| {
                 full = t;
             })
         } else {

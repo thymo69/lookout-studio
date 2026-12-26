@@ -206,14 +206,13 @@ pub fn holo_tools() -> Value {
 }
 
 /// Non-streaming function call: returns the tool calls as <tool_call> text so `parse` handles them.
-pub fn holo_call(endpoint: &str, model: &str, messages: Value) -> anyhow::Result<String> {
+pub fn holo_call(cfg: &crate::config::Config, messages: Value) -> anyhow::Result<String> {
     let body = json!({
-        "model": model, "temperature": 0, "max_tokens": 400, "messages": messages,
+        "model": cfg.model, "temperature": 0, "max_tokens": 400, "messages": messages,
         "tools": holo_tools(), "tool_choice": "required",
         "chat_template_kwargs": {"enable_thinking": false}
     });
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(120))).build().into();
-    let v: Value = agent.post(endpoint).send_json(&body)?.body_mut().read_json()?;
+    let v: Value = crate::brain::post(cfg, 120).send_json(&body)?.body_mut().read_json()?;
     let msg = &v["choices"][0]["message"];
     let mut out = String::new();
     if let Some(calls) = msg["tool_calls"].as_array() {

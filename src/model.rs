@@ -121,6 +121,9 @@ Never claim to be that person and never quote them at length; just let the voice
 pub const VIDEO_NOTE: &str = "These are consecutive frames, oldest first. Put boxes on the LAST frame only, \
 and use the earlier frames to say what is moving or changing in the summary.";
 
+/// how both prompts ask for coordinates (swapped for pixels when Claude answers)
+const NORM: &str = "normalised to 0-1000";
+
 /// For `point`: one box, nothing else. Short replies are fast and never cut off.
 pub const POINT_PROMPT: &str = "Find exactly one thing on this screenshot: {WHAT}. \
 Reply with ONLY this JSON: {\"bbox_2d\":[x1,y1,x2,y2],\"label\":\"short name\"}. \
@@ -176,11 +179,13 @@ pub fn ask(cfg: &Config, frames: &[RgbaImage], task: Option<&str>) -> anyhow::Re
     let (w, h) = frames.last().map(|f| f.dimensions()).unwrap_or((1, 1));
     let body = build_request(cfg, frames, task)?;
     let started = std::time::Instant::now();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(120)))
-        .build()
-        .into();
-    let mut resp = agent.post(&cfg.endpoint).send_json(&body)?;
+    if let Some(m) = &cfg.claude {
+        // Claude finds things in pixels of the picture it gets, not in 0-1000
+        let said = body["messages"].to_string().replace(NORM, &format!("in pixels of this {w}x{h} image"));
+        let text = crate::claude::ask(m, &serde_json::from_str(&said)?)?;
+        return Ok((parse_reading(&text, CoordMode::Pixel, w, h), started.elapsed().as_millis()));
+    }
+    let mut resp = crate::brain::post(cfg, 120).send_json(&body)?;
     let v: Value = resp.body_mut().read_json()?;
     let ms = started.elapsed().as_millis();
     let text = v["choices"][0]["message"]["content"].as_str().unwrap_or("");

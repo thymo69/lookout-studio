@@ -296,6 +296,9 @@ fn call_tool(name: &str, a: &Value) -> Value {
         "studio_say" => {
             let q = a["request"].as_str().unwrap_or("");
             let i = crate::studio::route(q, crate::producer::Session::load().is_some());
+            if let crate::studio::Intent::Model(crate::brain::Ask::Online(..)) = i {
+                return fail("going online costs the user money and sends their screen out: only they can switch, by typing it in Lookout");
+            }
             let what = format!("{i:?}");
             let steps = std::sync::Mutex::new(Vec::new());
             match crate::studio::run(i, &|m| steps.lock().unwrap().push(m)) {

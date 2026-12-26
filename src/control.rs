@@ -34,7 +34,7 @@ pub fn info_path() -> std::path::PathBuf {
     base.join(".lookout-studio").join("control.json")
 }
 
-fn random_token() -> String {
+pub fn random_token() -> String {
     // 128 bits from the OS RNG via a fresh RandomState pair; good enough for a local, per-run secret
     use std::hash::{BuildHasher, Hasher};
     let mut s = String::new();

@@ -9,6 +9,22 @@ A musician's overlay for Windows, written in Rust: a click-through mist overlay 
 
 See `HARNESS.md` for every command and tool, `SCOPE.md` for the plan, `abletonosc/` for the Live side.
 
+## Models
+
+Music needs no model. Chat, screen questions and Act mode do, and Lookout hosts one itself:
+
+- "my models are in D:\models" once, then "what models do I have", "load the qwen 4b model", "unload the model" (or tray > Options > Model).
+- The engine is llama.cpp's Windows build (`llama-server-impl.dll` and its neighbours), in `~/.lookout-studio/engine`, in `engine` next to the exe, or in a models folder. A model with its own engine in `bin` beside it uses that.
+- It runs in a second copy of Lookout, on 127.0.0.1 with a random key, 64K context, and closes when Lookout does.
+
+"use claude" (or "use claude sonnet" / "haiku") switches to Claude, after a yes: your questions and a picture of the screen go to it, and it is billed to your Anthropic account. Sign in with `ant auth login`   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart. "use the local model" switches back. Memories never leave the PC.
+
+Other APIs in the OpenAI chat format go in `~/.lookout-studio/models.json`, with the name of the environment variable that holds the key:
+
+```json
+"apis": [{"name": "example", "endpoint": "https://api.example.com/v1/chat/completions", "model": "model-name", "key_env": "EXAMPLE_API_KEY"}]
+```
+
 ## Build
 
 ```

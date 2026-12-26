@@ -4,6 +4,8 @@
 mod act;
 mod bench;
 mod bluetooth;
+mod brain;
+mod claude;
 mod agent;
 mod capture;
 mod config;
@@ -71,6 +73,10 @@ fn setup_window(cc: &eframe::CreationContext<'_>, shared: &agent::Shared, hide: 
 }
 
 fn main() -> eframe::Result {
+    // this copy of Lookout is the model host: it runs the engine and nothing else
+    if std::env::args().nth(1).as_deref() == Some(brain::HOST_FLAG) {
+        std::process::exit(brain::host(std::env::args().skip(2).collect()));
+    }
     // Physical pixels everywhere (cursor, UI Automation, clicks) from the very first line.
     unsafe { windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let args: Vec<String> = std::env::args().skip(1).collect();

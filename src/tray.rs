@@ -36,6 +36,10 @@ const CMD_TUNER: usize = 14;
 /// 100 + index into `Voice::ALL`
 const CMD_VOICE: usize = 100;
 const CMD_LENGTH: usize = 200;
+const CMD_UNLOAD: usize = 299;
+/// 300 + index into `MODELS`, the list the open menu shows
+const CMD_MODEL: usize = 300;
+static MODELS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -130,6 +134,21 @@ unsafe fn menu(hwnd: HWND) {
         }
         let lt = wide(&format!("Rebuild listens for ({now} s)"));
         AppendMenuW(opts, MF_POPUP, lengths as usize, lt.as_ptr());
+        let found = crate::brain::models();
+        if !found.is_empty() {
+            let models = CreatePopupMenu();
+            let loaded = crate::brain::current();
+            for (i, m) in found.iter().enumerate() {
+                let t = wide(&format!("{}\t{:.1} GB", m.name, m.gb));
+                AppendMenuW(models, MF_STRING | if loaded.as_ref() == Some(&m.name) { MF_CHECKED } else { 0 }, CMD_MODEL + i, t.as_ptr());
+            }
+            AppendMenuW(models, MF_SEPARATOR, 0, std::ptr::null());
+            let ut = wide("Unload");
+            AppendMenuW(models, MF_STRING | if loaded.is_none() { MF_GRAYED } else { 0 }, CMD_UNLOAD, ut.as_ptr());
+            let mt = wide("Model");
+            AppendMenuW(opts, MF_POPUP, models as usize, mt.as_ptr());
+        }
+        *MODELS.lock().unwrap() = found.into_iter().map(|m| m.name).collect();
         let ot = wide("Options");
         AppendMenuW(m, MF_POPUP, opts as usize, ot.as_ptr());
         item(CMD_HELP, "What can I say?", false);
@@ -169,6 +188,17 @@ unsafe fn command(hwnd: HWND, cmd: usize) {
                     let say = |m: String| *sh.reading.lock().unwrap() = (crate::model::Reading { summary: m, ..Default::default() }, std::time::Instant::now());
                     if let Some(r) = crate::studio::run(crate::studio::Intent::Recreate(crate::recreate::Source::Playing(crate::recreate::default_secs()), None, None), &say) {
                         say(r);
+                    }
+                });
+            }
+            c if c == CMD_UNLOAD || c >= CMD_MODEL => {
+                let ask = match MODELS.lock().unwrap().get(c.wrapping_sub(CMD_MODEL)) {
+                    Some(n) => crate::brain::Ask::Load(n.clone(), false),
+                    None => crate::brain::Ask::Unload,
+                };
+                std::thread::spawn(move || {
+                    if let Some(r) = crate::studio::run(crate::studio::Intent::Model(ask), &tell) {
+                        tell(r);
                     }
                 });
             }
